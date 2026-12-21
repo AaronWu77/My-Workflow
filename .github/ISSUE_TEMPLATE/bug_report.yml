@@ -1,0 +1,68 @@
+name: Bug Report
+description: Report a reproducible bug in My Workflow
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in [My Workflow](https://github.com/AaronWu77/My-Workflow).
+        Please sanitize any API keys, tokens, private IPs, and personal file paths before submitting.
+  - type: input
+    id: version
+    attributes:
+      label: My Workflow Version
+      placeholder: "2.5.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: node_version
+    attributes:
+      label: Node.js Version
+      placeholder: "v20.x / v24.x"
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Execution Engine
+      options:
+        - Codex CLI (ChatGPT OAuth / Responses API)
+        - Native HTTP Chat (DeepSeek / OpenRouter / OpenAI-compatible)
+        - Installer / Sidecar / Control Center UI
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior & Sanitized Logs
+      render: text
+    validations:
+      required: true

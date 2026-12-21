@@ -1,0 +1,122 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Verify tag matches package, plugin, and sidecar versions
+        shell: bash
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import fs from "node:fs";
+            import { PANEL_VERSION } from "./sidecars/workflow_panel/server-core.mjs";
+
+            const tag = process.env.GITHUB_REF_NAME || "";
+            assert.match(tag, /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, `Unexpected release tag: ${tag}`);
+            const tagVersion = tag.slice(1);
+            const pkgVersion = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const pluginVersion = JSON.parse(fs.readFileSync("plugin.json", "utf8")).version;
+
+            assert.equal(pkgVersion, tagVersion, `package.json (${pkgVersion}) != tag (${tagVersion})`);
+            assert.equal(pluginVersion, tagVersion, `plugin.json (${pluginVersion}) != tag (${tagVersion})`);
+            assert.equal(PANEL_VERSION, tagVersion, `PANEL_VERSION (${PANEL_VERSION}) != tag (${tagVersion})`);
+            console.log(`Release version verified: ${tagVersion}`);
+          '
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Ensure UI bundles are tracked and up to date
+        shell: bash
+        run: |
+          git ls-files --error-unmatch mcp/dist/settings.html sidecars/workflow_panel/dist/panel.html
+          npm run build:ui
+          test -z "$(git status --porcelain -- mcp/dist sidecars/workflow_panel/dist)"
+
+      - name: Run tests
+        run: npm test
+
+      - name: Stage clean release directory
+        shell: bash
+        run: |
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import fs from "node:fs";
+            import path from "node:path";
+            import { isExcludedRelPath } from "./scripts/lib/remote-sync-core.mjs";
+
+            const outRoot = path.resolve("dist-release/my-workflow");
+            fs.rmSync(path.resolve("dist-release"), { recursive: true, force: true });
+            fs.mkdirSync(outRoot, { recursive: true });
+
+            const raw = execFileSync("git", ["ls-files", "-z"], {
+              encoding: "utf8",
+              maxBuffer: 16 * 1024 * 1024
+            });
+            const files = raw.split("\0").filter(Boolean);
+            let copied = 0;
+            for (const rel of files) {
+              const norm = rel.replace(/\\/g, "/");
+              if (norm.startsWith(".github/") || norm === ".gitattributes") continue;
+              if (isExcludedRelPath(norm)) continue;
+              const src = path.resolve(rel);
+              const dst = path.join(outRoot, rel);
+              fs.mkdirSync(path.dirname(dst), { recursive: true });
+              fs.copyFileSync(src, dst);
+              fs.chmodSync(dst, fs.statSync(src).mode & 0o777);
+              copied += 1;
+            }
+            for (const required of ["mcp/dist/settings.html", "sidecars/workflow_panel/dist/panel.html", "scripts/install.mjs"]) {
+              if (!fs.existsSync(path.join(outRoot, required))) {
+                throw new Error(`Missing required file in staged release directory: ${required}`);
+              }
+            }
+            console.log(`Staged ${copied} file(s) into dist-release/my-workflow`);
+          '
+
+      - name: Scan staged release directory for privacy leaks
+        run: node scripts/check-privacy.mjs --dir dist-release/my-workflow
+
+      - name: Build release archives and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          TAR_NAME="my-workflow-${TAG}.tar.gz"
+          ZIP_NAME="my-workflow-${TAG}.zip"
+          tar -C dist-release -czf "dist-release/${TAR_NAME}" my-workflow
+          (cd dist-release && zip -rq "${ZIP_NAME}" my-workflow)
+          (cd dist-release && sha256sum "${TAR_NAME}" "${ZIP_NAME}" > SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          gh release create "$TAG" \
+            "dist-release/my-workflow-${TAG}.tar.gz" \
+            "dist-release/my-workflow-${TAG}.zip" \
+            "dist-release/SHA256SUMS.txt" \
+            --title "My Workflow ${TAG}" \
+            --generate-notes

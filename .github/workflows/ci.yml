@@ -1,0 +1,168 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node-version: [20, 24]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Ensure UI bundles are tracked and up to date
+        shell: bash
+        run: |
+          git ls-files --error-unmatch mcp/dist/settings.html sidecars/workflow_panel/dist/panel.html
+          npm run build:ui
+          test -z "$(git status --porcelain -- mcp/dist sidecars/workflow_panel/dist)"
+
+      - name: Run tests
+        run: npm test
+
+      - name: Verify usage.mjs node:sqlite path (Node 24)
+        if: matrix.node-version == 24
+        shell: bash
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import fs from "node:fs";
+            import os from "node:os";
+            import path from "node:path";
+            import { DatabaseSync } from "node:sqlite";
+            import { readLocalSqliteData } from "./scripts/lib/usage.mjs";
+
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mw-sqlite-"));
+            const dbPath = path.join(dir, "state_5.sqlite");
+            try {
+              const nowSec = Math.floor(Date.now() / 1000);
+              const db = new DatabaseSync(dbPath);
+              db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, title TEXT, model TEXT, reasoning_effort TEXT, tokens_used INTEGER, created_at INTEGER, updated_at INTEGER, cwd TEXT, source TEXT, model_provider TEXT)");
+              db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run("t1", "", "CI test", "gpt-6.2-sol", "high", 1234, nowSec, nowSec, dir, "vscode", "openai");
+              db.close();
+              const res = await readLocalSqliteData("openai", nowSec - 3600, nowSec - 86400, { codexHome: dir });
+              assert.equal(res.stats.totalSessions, 1);
+              assert.equal(res.stats.totalTokens, 1234);
+              assert.deepEqual(res.ids, ["t1"]);
+              assert.equal(res.threads.length, 1);
+              console.log("usage.mjs node:sqlite verification passed");
+            } finally {
+              fs.rmSync(dir, { recursive: true, force: true });
+            }
+          '
+
+      - name: Verify usage.mjs python3 sqlite3 fallback path (Node 20 on Ubuntu)
+        if: matrix.node-version == 20 && matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { spawnSync } from "node:child_process";
+            import fs from "node:fs";
+            import os from "node:os";
+            import path from "node:path";
+            import { readLocalSqliteData } from "./scripts/lib/usage.mjs";
+
+            let hasNodeSqlite = true;
+            try {
+              await import("node:sqlite");
+            } catch {
+              hasNodeSqlite = false;
+            }
+            assert.equal(hasNodeSqlite, false, "Expected node:sqlite to be absent on Node 20");
+
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mw-sqlite-py-"));
+            const dbPath = path.join(dir, "state_5.sqlite");
+            try {
+              const nowSec = Math.floor(Date.now() / 1000);
+              const initPy = [
+                "import sqlite3, sys",
+                "c = sqlite3.connect(sys.argv[1])",
+                "t = int(sys.argv[2])",
+                "c.execute(\"CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, title TEXT, model TEXT, reasoning_effort TEXT, tokens_used INTEGER, created_at INTEGER, updated_at INTEGER, cwd TEXT, source TEXT, model_provider TEXT)\")",
+                "c.execute(\"INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\", (\"t1\", \"\", \"CI test\", \"gpt-6.2-sol\", \"high\", 1234, t, t, sys.argv[3], \"vscode\", \"openai\"))",
+                "c.commit(); c.close()"
+              ].join("\n");
+              const initRes = spawnSync("python3", ["-c", initPy, dbPath, String(nowSec), dir], { encoding: "utf8" });
+              assert.equal(initRes.status, 0, initRes.stderr || "python3 db init failed");
+              const res = await readLocalSqliteData("openai", nowSec - 3600, nowSec - 86400, { codexHome: dir });
+              assert.equal(res.stats.totalSessions, 1);
+              assert.equal(res.stats.totalTokens, 1234);
+              assert.deepEqual(res.ids, ["t1"]);
+              assert.equal(res.threads.length, 1);
+              console.log("usage.mjs python3 sqlite3 fallback verification passed");
+            } finally {
+              fs.rmSync(dir, { recursive: true, force: true });
+            }
+          '
+
+      - name: Privacy leak check across tracked files
+        run: node scripts/check-privacy.mjs --git-tracked
+
+      - name: Isolated installer smoke test
+        shell: bash
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { spawnSync } from "node:child_process";
+            import fs from "node:fs";
+            import os from "node:os";
+            import path from "node:path";
+
+            const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "mw-ci-install-"));
+            try {
+              const configDir = path.join(sandbox, "config");
+              const codexHome = path.join(sandbox, "codex");
+              const storeDir = path.join(codexHome, "antigravity-plugin");
+              const settingsPath = path.join(sandbox, "settings.json");
+              const env = {
+                ...process.env,
+                CODEX_HOME: codexHome,
+                MY_WORKFLOW_STORE_DIR: storeDir,
+                MY_WORKFLOW_SETTINGS_PATH: settingsPath
+              };
+              const run = (args) => {
+                const res = spawnSync(process.execPath, ["scripts/install.mjs", ...args], {
+                  env,
+                  encoding: "utf8",
+                  timeout: 120000
+                });
+                assert.equal(res.status, 0, res.stderr || res.stdout);
+                return JSON.parse(res.stdout);
+              };
+              const dry = run(["install", "--config-dir", configDir, "--dry-run", "--json"]);
+              assert.equal(dry.ok, true);
+              const skipped = run(["install", "--config-dir", configDir, "--skip-npm", "--json"]);
+              assert.equal(skipped.ok, true);
+              assert.equal(skipped.pluginEnabled, false);
+              assert.equal(skipped.reason, "dependencies_missing");
+              const status = run(["status", "--config-dir", configDir, "--json"]);
+              assert.equal(status.installed, true);
+              assert.equal(status.config.enabled, false);
+              const un = run(["uninstall", "--config-dir", configDir, "--purge", "--json"]);
+              assert.equal(un.ok, true);
+              assert.equal(un.purged, true);
+              assert.equal(fs.existsSync(path.join(configDir, "plugins", "my-workflow")), false);
+              console.log("Isolated installer smoke test passed");
+            } finally {
+              fs.rmSync(sandbox, { recursive: true, force: true });
+            }
+          '

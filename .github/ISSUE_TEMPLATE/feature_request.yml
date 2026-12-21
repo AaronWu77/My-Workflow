@@ -1,0 +1,38 @@
+name: Feature Request
+description: Propose an improvement or new capability for My Workflow
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea for [My Workflow](https://github.com/AaronWu77/My-Workflow)? Share the problem and your proposed design below.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What limitation or pain point are you running into?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: How should the feature behave?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any workarounds or alternate approaches you considered.
+  - type: checkboxes
+    id: areas
+    attributes:
+      label: Affected Areas
+      options:
+        - label: 6-step workflow / review loop
+        - label: Codex CLI / Native HTTP Chat execution
+        - label: Left Sidebar Control Center (MCP App)
+        - label: Right Side Pane live workflow panel (Sidecar)
+        - label: Cross-platform installer / CI / Docs

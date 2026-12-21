@@ -1,0 +1,18 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "My Workflow",
+  "description": "Live My Workflow progress, subagents, Swarm board, plan, and Codex review panel bound to the active conversation.",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "My Workflow",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "My Workflow"
+      }
+    ]
+  }
+}

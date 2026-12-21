@@ -1,0 +1,18 @@
+---
+trigger: always_on
+---
+
+# My Workflow — Host-Local Remote Sync Rule (Example)
+
+Copy this file to `rules/AGENTS.local.md` (which is gitignored and excluded from remote sync) if you want your local machine to sync plugin changes to another host after local verification.
+
+Whenever the coordinating model completes changes to code, UI, config, skills, agents, or scripts under `~/.gemini/config/plugins/my-workflow`:
+
+1. **Wait & verify locally first**: Wait until all Swarm writer workers finish cleanly, then run `npm run build:ui` (if files under `mcp/ui/` or `mcp/build-ui.mjs` changed) and `npm test` inside `~/.gemini/config/plugins/my-workflow`. Confirm every check passes before syncing.
+2. **Sync to your remote host**: Configure the target with `data/sync.local.json` (`{ "target": "user@192.0.2.10" }`), `MY_WORKFLOW_SYNC_TARGET`, or `--target user@192.0.2.10`, then run `npm run sync:remote` (on Windows PowerShell 5.1, use `;` and check `$LASTEXITCODE` instead of `&&` or `||`).
+3. **Report results**: Include both the local verification status and the `sync:remote` outcome in the final response.
+
+## Scope & Exclusions
+
+- **Coordinator-only after local verification**: Only the main coordinating model runs `npm run sync:remote`. Swarm sub-workers and read-only Q&A turns MUST NOT trigger `sync:remote`.
+- **Host independence**: `rules/*.local.md` and `data/` are excluded from remote sync so the remote host (`user@192.0.2.10`) keeps its own host-local rules, credentials, and settings independently.

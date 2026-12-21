@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Local runtime state, secrets, and host-specific sync config
+data/
+
+# Host-local agent rules
+rules/*.local.md
+
+# Logs and OS/temp artifacts
+*.log
+.DS_Store
+Thumbs.db
+*.tmp
+
+# Built MCP UI bundles (mcp/dist/panel.html, mcp/dist/settings.html) are intentionally tracked.
+!mcp/dist/
+!mcp/dist/*.html

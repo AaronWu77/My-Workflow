@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/AaronWu77/My-Workflow#readme
+    about: Setup instructions, architecture overview, and troubleshooting guide.
+  - name: Security Vulnerability Report
+    url: https://github.com/AaronWu77/My-Workflow/blob/main/SECURITY.md
+    about: Please report security issues privately using the policy in SECURITY.md.

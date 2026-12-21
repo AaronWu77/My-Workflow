@@ -1,0 +1,43 @@
+{
+  "name": "my-workflow-plugin",
+  "version": "2.5.0",
+  "description": "All-in-one Gemini × Codex workflow and multi-model runtime plugin for Google Antigravity.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AaronWu77/My-Workflow.git"
+  },
+  "homepage": "https://github.com/AaronWu77/My-Workflow#readme",
+  "bugs": {
+    "url": "https://github.com/AaronWu77/My-Workflow/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "plugin",
+    "gemini",
+    "codex",
+    "mcp",
+    "sidecar",
+    "workflow"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build:ui": "node mcp/build-ui.mjs",
+    "test": "node --test tests/panel.test.mjs tests/frontend.test.mjs tests/sync.test.mjs tests/runtime.test.mjs",
+    "sync:remote": "node scripts/sync-remote.mjs",
+    "install:plugin": "node scripts/install.mjs",
+    "check:privacy": "node scripts/check-privacy.mjs --git-tracked"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
