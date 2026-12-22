@@ -31,15 +31,18 @@ jobs:
             import { PANEL_VERSION } from "./sidecars/workflow_panel/server-core.mjs";
 
             const tag = process.env.GITHUB_REF_NAME || "";
-            assert.match(tag, /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, `Unexpected release tag: ${tag}`);
-            const tagVersion = tag.slice(1);
+            assert.match(tag, /^v\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$/, `Unexpected release tag: ${tag}`);
+            const rawTagVersion = tag.slice(1);
+            const tagVersion = /^\d+\.\d+(?=$|-)/.test(rawTagVersion)
+              ? rawTagVersion.replace(/^(\d+\.\d+)/, "$1.0")
+              : rawTagVersion;
             const pkgVersion = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
             const pluginVersion = JSON.parse(fs.readFileSync("plugin.json", "utf8")).version;
 
-            assert.equal(pkgVersion, tagVersion, `package.json (${pkgVersion}) != tag (${tagVersion})`);
-            assert.equal(pluginVersion, tagVersion, `plugin.json (${pluginVersion}) != tag (${tagVersion})`);
-            assert.equal(PANEL_VERSION, tagVersion, `PANEL_VERSION (${PANEL_VERSION}) != tag (${tagVersion})`);
-            console.log(`Release version verified: ${tagVersion}`);
+            assert.equal(pkgVersion, tagVersion, `package.json (${pkgVersion}) != normalized tag (${tagVersion})`);
+            assert.equal(pluginVersion, tagVersion, `plugin.json (${pluginVersion}) != normalized tag (${tagVersion})`);
+            assert.equal(PANEL_VERSION, tagVersion, `PANEL_VERSION (${PANEL_VERSION}) != normalized tag (${tagVersion})`);
+            console.log(`Release version verified: ${tag} (package ${pkgVersion})`);
           '
 
       - name: Install dependencies

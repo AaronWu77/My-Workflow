@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   CLIENT_VERSION,
   SidecarHttpError,
+  cleanTaskDisplayTitle,
   createPanelController,
   createPanelRenderer,
   createSidecarTransport,
@@ -112,8 +113,12 @@ function makeSnapshot({
       archivedAgentCount: 0,
       planSummary: {
         badge: "Plan 2/2",
+        roundCount: 2,
         verdictTrail: ["REVISE", "PASS"],
         totalFindings: 1,
+        latestFindingsCount: 1,
+        latestBlockingCount: 0,
+        latestSeverityCounts: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 1 },
         latestVerdict: "PASS",
         targetTab: "reviews"
       },
@@ -128,8 +133,11 @@ function makeSnapshot({
       },
       codeSummary: {
         badge: "Code 0/2",
+        roundCount: 0,
         verdictTrail: [],
         latestFindingsCount: 0,
+        latestBlockingCount: null,
+        latestSeverityCounts: null,
         latestVerdict: null,
         targetTab: "reviews"
       }
@@ -923,7 +931,7 @@ test("failed save keeps draftSettings dirty, surfaces unsaved status, and retryS
   assert.equal(ctrl.state.savedSettings.reviewPolicies.plan, "pass_early");
   assert.equal(ctrl.isDirty(), true);
   assert.equal(ctrl.getSaveStatus().key, "unsaved");
-  assert.equal(ctrl.getSaveStatus().label, "未落盘");
+  assert.equal(ctrl.getSaveStatus().label, "保存失败");
   assert.match(ctrl.state.saveError, /settings\.lock timeout/);
 
   shouldFail = false;
@@ -1580,9 +1588,16 @@ test("DOM panel renders Stage Digest, scoped disclosures across polls, conversat
     });
     snap.agents[0].touchedFiles = ["C:/repo/mcp/ui/app%25#v1.js"];
     snap.agents[0].touchedFileCount = 1;
+    snap.agents[0].swarmRunId = "run-rich-1";
+    snap.agents[1].swarmRunId = null;
     snap.digest.swarmSummary.touchedFiles = ["C:/repo/mcp/ui/app%25#v1.js"];
     snap.digest.swarmSummary.touchedFileCount = 1;
     snap.swarm = {
+      runId: "run-rich-1",
+      isStarting: false,
+      memberConvIds: [convId],
+      memberAgentIds: [snap.agents[0].agentId],
+      startupMilestones: [],
       title: "v0.4.0",
       goalTitle: "Readability",
       goalLine: "Upgrade panel",
@@ -1784,7 +1799,8 @@ test("digest renders waiting dot, waiting-only swarm label, array verdictTrail, 
   assert.equal(/\brunning\b/.test(liveDot.className), false);
 
   const tiles = rootEl.querySelectorAll(".digest-tile");
-  assert.match(tiles[0].textContent, /R1 REVISE → R2 PASS · 1 项要点/);
+  assert.match(tiles[0].textContent, /第 2 轮已通过 · 含 1 项建议/);
+  assert.match(tiles[0].getAttribute("title") || "", /R1 REVISE → R2 PASS/);
   assert.match(tiles[1].textContent, /1 等待/);
   assert.equal(tiles[1].textContent.includes("协作完成"), false);
   assert.match(tiles[2].textContent, /待审核/);
@@ -2793,8 +2809,9 @@ test("v2.0.0 Tab 1 shows 4 plain-Chinese review policies, un-migrated strict_2 d
   assert.ok(optTexts.includes("deepseek-flash"));
   assert.ok(optTexts.every((t) => !t.includes("→") && !t.includes("变体:")));
 
-  const previewBar = orchPanel.querySelector('[data-stage-preview="plan"]');
-  assert.match(previewBar.textContent, /deepseek-v4-pro \(ds-v4\)/);
+  assert.equal(orchPanel.querySelector('[data-stage-preview="plan"]'), null, "non-warning card must omit redundant static preview block");
+  const planHead = orchPanel.querySelector("#stage-card-plan").querySelector(".stage-card-head");
+  assert.match(planHead.textContent, /deepseek-v4-pro \(ds-v4\)/);
 
   // Selecting a model with efforts: [] replaces slider with 1-line note
   ctrl.state.draftSettings.codexOverrides.plan.model = "deepseek-flash";
@@ -3055,8 +3072,12 @@ test("v1.1.0 Right Panel renders 4-tier CRITICAL/HIGH/MEDIUM/LOW severity badges
   const snap = makeSnapshot({ convId, etag: "etag-v110" });
   snap.digest.planSummary = {
     badge: "Plan 5/5",
+    roundCount: 5,
     verdictTrail: ["REVISE", "REVISE", "REVISE", "REVISE", "PASS"],
     totalFindings: 0,
+    latestFindingsCount: 0,
+    latestBlockingCount: 0,
+    latestSeverityCounts: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 },
     latestVerdict: "PASS",
     targetTab: "reviews"
   };
@@ -3111,7 +3132,8 @@ test("v1.1.0 Right Panel renders 4-tier CRITICAL/HIGH/MEDIUM/LOW severity badges
   await ctrl.refreshSnapshot({ force: true });
 
   const tiles = rootEl.querySelectorAll(".digest-tile");
-  assert.match(tiles[0].textContent, /R1 REVISE → R2 REVISE → R3 REVISE → R4 REVISE → R5 PASS/);
+  assert.match(tiles[0].textContent, /第 5 轮已通过/);
+  assert.match(tiles[0].getAttribute("title") || "", /R1 REVISE → R2 REVISE → R3 REVISE → R4 REVISE → R5 PASS/);
 
   ctrl.setTab("reviews");
   const cards = rootEl.querySelectorAll(".doc-card");
@@ -3227,7 +3249,7 @@ test("v1.2.0 topology rail renders vendor themes, saving chip, click focusStageC
   const nav = rootEl.querySelector(".topology-card");
   assert.ok(nav);
   assert.equal(nav.tagName, "NAV");
-  assert.equal(nav.getAttribute("aria-label"), "谁负责哪一步");
+  assert.equal(nav.getAttribute("aria-label"), "当前分工");
   const items = nav.querySelector(".topology-track").querySelectorAll("li");
   assert.equal(items.length, 4);
 
@@ -5916,6 +5938,7 @@ test("v2.5.0 upgrade banner detects X-My-Workflow-Version mismatch on 200 and 30
     renderFn = createPanelRenderer({ rootEl, controller: ctrl });
 
     assert.equal(typeof CLIENT_VERSION, "string");
+    assert.equal(CLIENT_VERSION, "3.1.0");
     await ctrl.refreshSnapshot({ force: true });
     assert.equal(rootEl.querySelector(".upgrade-banner"), null);
 
@@ -7060,6 +7083,572 @@ test("v3.0.0 Sidecar renderer syncs appearance attributes, dot-matrix stage bann
     const ctrlCss = fs.readFileSync(path.join(pluginRoot, "mcp", "ui", "settings.css"), "utf8");
     assert.match(sideCss, /\.omt-pixel-tail\s*\{[^}]*max-height:\s*68px;/);
     assert.match(ctrlCss, /\.omt-pixel-tail\s*\{[^}]*max-height:\s*68px;/);
+    assert.equal(
+      cleanTaskDisplayTitle("Plan v3 — `brain_vlm/` 基模驱动主动三维重建大脑设计与分阶段方案"),
+      "brain_vlm/ 基模驱动主动三维重建大脑设计与分阶段方案"
+    );
+    assert.equal(
+      cleanTaskDisplayTitle("Final Plan: My Workflow `v3.0.0` UI"),
+      "My Workflow v3.0.0 UI"
+    );
+    const topbarCard = rootEl.querySelector(".topbar-card");
+    assert.ok(topbarCard, "Sidecar must wrap task title & status bar inside frosted .topbar-card");
+    assert.equal(
+      topbarCard.querySelectorAll(".status-dot").length,
+      1,
+      "Sidecar topbar must show a single status dot with no duplicate brand dot"
+    );
+    assert.equal(rootEl.querySelector(".brand"), null, "redundant .brand My Workflow row must be removed");
+    ctrl.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+// =============================================================================
+// v3.1.0 Bare Hero, save-pill Lifecycle & Async dispose(), Sidecar IA,
+// Member-First Swarm Card, and Dual-Panel Upper Pixel Notch CSS Contract
+// =============================================================================
+
+function parseCssRuleBlocks(cssText) {
+  const blocks = [];
+  let i = 0;
+  while (i < cssText.length) {
+    const open = cssText.indexOf("{", i);
+    if (open < 0) break;
+    const selector = cssText.slice(i, open).trim();
+    let depth = 1;
+    let j = open + 1;
+    while (j < cssText.length && depth > 0) {
+      if (cssText[j] === "{") depth += 1;
+      else if (cssText[j] === "}") depth -= 1;
+      j += 1;
+    }
+    const body = cssText.slice(open + 1, j - 1);
+    if (selector.startsWith("@media")) {
+      blocks.push({ media: selector, body, nested: parseCssRuleBlocks(body) });
+    } else {
+      blocks.push({ selector, body });
+    }
+    i = j;
+  }
+  return blocks;
+}
+
+function splitTopLevelCommas(input) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth -= 1;
+    else if (ch === "," && depth === 0) {
+      parts.push(input.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = input.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+test("v3.1.0 Control Center renders bare MY WORKFLOW + dot-matrix V3.1.0 hero with intact tablist aria-label", async () => {
+  const prevDoc = globalThis.document;
+  const doc = createMockDocument();
+  globalThis.document = doc;
+  try {
+    const rootEl = doc.createElement("div");
+    const mockApp = {
+      ontoolinput: null,
+      ontoolresult: null,
+      onhostcontextchanged: null,
+      async connect() {},
+      getHostContext() { return { theme: "dark" }; },
+      async callServerTool(req) {
+        if (req.name === "workflow_app_get_settings") return { structuredContent: makeRichSettingsPayload() };
+        return { structuredContent: {} };
+      }
+    };
+    let renderFn = () => {};
+    const ctrl = createSettingsController({ app: mockApp, onRender: () => renderFn(), setTimer: () => 1, clearTimer: () => {} });
+    renderFn = createSettingsRenderer({ rootEl, controller: ctrl, doc });
+    await connectSettingsApp({ app: mockApp, controller: ctrl, applyTheme: () => {}, applyVariables: () => {}, doc });
+
+    const header = rootEl.querySelector(".settings-header");
+    assert.ok(header, "Control Center header must exist");
+    assert.equal(header.textContent.includes("My Workflow 总控中心"), false, "visible 'My Workflow 总控中心' heading must be removed");
+    assert.equal(rootEl.querySelector(".version-pill"), null, ".version-pill must be removed");
+
+    const heroLabels = [header, ...header.querySelectorAll("[aria-label]")].map((n) => n.getAttribute("aria-label") || "");
+    assert.ok(heroLabels.some((l) => /MY WORKFLOW/i.test(l)), "MY WORKFLOW dot-matrix banner must be present");
+    assert.ok(heroLabels.some((l) => /版本\s*3\.1$|V3\.1$/i.test(l)), "compact 2-digit dot-matrix V3.1 badge must be present");
+    assert.ok(
+      header
+        .querySelectorAll(".omt-led-dot")
+        .filter((n) => /\bis-lit\b/.test(n.getAttribute("class") || n.className || "")).length > 0,
+      "dot-matrix hero must render lit LED dots"
+    );
+
+    const tablist = rootEl.querySelector('[role="tablist"]');
+    assert.ok(tablist);
+    assert.equal(tablist.getAttribute("aria-label"), "My Workflow 总控中心");
+
+    const ctrlCss = fs.readFileSync(path.join(rootDir, "mcp", "ui", "settings.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const headerRules = parseCssRuleBlocks(ctrlCss).filter((b) => b.selector && splitTopLevelCommas(b.selector).includes(".settings-header"));
+    assert.ok(headerRules.length > 0, "settings.css must style .settings-header");
+    for (const rule of headerRules) {
+      assert.equal(/(?:^|;)\s*background(?:-color)?\s*:(?!\s*(?:transparent|none)\b)/i.test(rule.body), false, ".settings-header must not have box background");
+      assert.equal(/(?:^|;)\s*border(?:-color|-width|-style)?\s*:(?!\s*(?:none|0)\b)/i.test(rule.body), false, ".settings-header must not have box border");
+    }
+
+    ctrl.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("v3.1.0 save-pill lifecycle covers dirty/unsaved, saveError, saving, transient justSaved, idle hidden, and async dispose() safety", async () => {
+  const prevDoc = globalThis.document;
+  const doc = createMockDocument();
+  globalThis.document = doc;
+  try {
+    let nextTimerId = 1;
+    const timers = new Map();
+    const setTimer = (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    };
+    const clearTimer = (id) => {
+      timers.delete(id);
+    };
+
+    const payload = makeSettingsPayload();
+    let mode = "ok";
+    let pendingTool = null;
+    const mockApp = {
+      ontoolinput: null,
+      ontoolresult: null,
+      onhostcontextchanged: null,
+      async connect() {},
+      getHostContext() { return { theme: "dark" }; },
+      async callServerTool({ name, arguments: args }) {
+        if (name === "workflow_app_get_settings") return { structuredContent: structuredClone(payload) };
+        if (name === "workflow_app_save_settings") {
+          if (mode === "error") {
+            return { isError: true, content: [{ text: "disk write denied" }] };
+          }
+          if (mode === "deferred") {
+            return await pendingTool.promise;
+          }
+          if (args?.appearance) {
+            payload.settings.appearance = { ...payload.settings.appearance, ...args.appearance };
+          }
+          return { structuredContent: structuredClone(payload) };
+        }
+        return { structuredContent: {} };
+      }
+    };
+
+    const rootEl = doc.createElement("div");
+    let renderFn = () => {};
+    let renderCount = 0;
+    const ctrl = createSettingsController({
+      app: mockApp,
+      onRender: () => {
+        renderCount += 1;
+        renderFn();
+      },
+      setTimer,
+      clearTimer
+    });
+    renderFn = createSettingsRenderer({ rootEl, controller: ctrl, doc });
+    await ctrl.loadSettings();
+
+    // 1. Idle saved -> hidden
+    const idleStatus = ctrl.getSaveStatus();
+    assert.equal(idleStatus.key, "saved");
+    assert.equal(idleStatus.visible, false);
+    const idlePill = rootEl.querySelector(".save-pill");
+    assert.ok(idlePill);
+    assert.equal(Boolean(idlePill.hidden), true);
+
+    // 2. Dirty/unsaved & saveError -> visible persistently on the same persistent DOM node
+    mode = "error";
+    await ctrl.updateAppearance({ palette: "mauve" });
+    const errStatus = ctrl.getSaveStatus();
+    assert.equal(errStatus.key, "unsaved");
+    assert.equal(errStatus.visible, true);
+    assert.equal(rootEl.querySelector(".save-pill"), idlePill, ".save-pill must stay mounted in place across renders");
+    assert.equal(Boolean(idlePill.hidden), false);
+
+    // Clear saveError while keeping dirty state -> still persistently visible
+    ctrl.state.saveError = null;
+    const dirtyStatus = ctrl.getSaveStatus();
+    assert.equal(dirtyStatus.key, "unsaved");
+    assert.equal(dirtyStatus.visible, true);
+
+    // 3. Saving -> visible; saving -> saved -> justSaved transient (1800ms) -> idle hidden
+    pendingTool = deferred();
+    mode = "deferred";
+    const savePromise = ctrl.updateAppearance({ palette: "sand" });
+    await Promise.resolve();
+    const savingStatus = ctrl.getSaveStatus();
+    assert.equal(savingStatus.key, "saving");
+    assert.equal(savingStatus.visible, true);
+    assert.equal(Boolean(rootEl.querySelector(".save-pill")?.hidden), false);
+
+    payload.settings.appearance = { ...payload.settings.appearance, palette: "sand" };
+    pendingTool.resolve({ structuredContent: structuredClone(payload) });
+    await savePromise;
+
+    const justSavedStatus = ctrl.getSaveStatus();
+    assert.equal(justSavedStatus.key, "saved");
+    assert.equal(justSavedStatus.visible, true);
+    assert.equal(Boolean(rootEl.querySelector(".save-pill")?.hidden), false);
+    assert.ok(timers.size >= 1, "justSaved must schedule an auto-hide timer");
+
+    for (const [id, entry] of [...timers.entries()]) {
+      timers.delete(id);
+      entry.fn();
+    }
+    const postTimerStatus = ctrl.getSaveStatus();
+    assert.equal(postTimerStatus.key, "saved");
+    assert.equal(postTimerStatus.visible, false);
+    assert.equal(rootEl.querySelector(".save-pill"), idlePill, ".save-pill node identity must persist through fade-out expiry");
+    assert.equal(Boolean(idlePill.hidden), true);
+
+    // 4. Async dispose() safety: in-flight save + queued save settle cleanly, no post-dispose render, justSaved===false, no dangling timer
+    pendingTool = deferred();
+    mode = "deferred";
+    const inFlightSave = ctrl.updateAppearance({ surfaceMaterial: "liquid-glass" });
+    await Promise.resolve();
+    const queuedSave = ctrl.updateAppearance({ backgroundEffect: "topo-contour" });
+    assert.equal(ctrl.getSaveStatus().key, "saving");
+
+    const rendersBeforeDispose = renderCount;
+    ctrl.dispose();
+    assert.equal(ctrl.state.justSaved, false);
+    assert.equal(timers.size, 0, "dispose() must clear all active timers");
+
+    payload.settings.appearance = { ...payload.settings.appearance, surfaceMaterial: "liquid-glass" };
+    pendingTool.resolve({ structuredContent: structuredClone(payload) });
+
+    const settled = await Promise.race([
+      Promise.allSettled([inFlightSave, queuedSave]).then((r) => ({ timedOut: false, r })),
+      new Promise((resolve) => setTimeout(() => resolve({ timedOut: true }), 500))
+    ]);
+    assert.equal(settled.timedOut, false, "save promises must settle cleanly after dispose()");
+    assert.equal(renderCount, rendersBeforeDispose, "onRender must not be called after dispose()");
+    assert.equal(ctrl.state.justSaved, false, "justSaved must remain false after in-flight save resolves post-dispose");
+    assert.equal(ctrl.getSaveStatus().visible, false, "save status must remain hidden post-dispose");
+    assert.equal(timers.size, 0, "no dangling timer may be scheduled after dispose()");
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("v3.1.0 Sidecar IA: 工作流 heading without Base sha, 成员与模型动态 tab, plain-Chinese formatVerdictDigest, and strict member-first renderSwarmCard", async () => {
+  const prevDoc = globalThis.document;
+  const mockDoc = createMockDocument();
+  globalThis.document = mockDoc;
+  try {
+    const convId = "77777777-7777-4777-8777-777777777777";
+    const workerMatchConv = "88888888-8888-4888-8888-888888888881";
+    const workerStaleConv = "88888888-8888-4888-8888-888888888882";
+
+    const renderWithSnap = async (snap) => {
+      const rootEl = mockDoc.createElement("div");
+      let renderFn = () => {};
+      const ctrl = createPanelController({
+        transport: makeTransport({
+          getConversationId: () => snap.conversationId,
+          fetchSnapshot: async () => snap
+        }),
+        setTimer: () => 1,
+        clearTimer: () => {},
+        onRender: () => renderFn()
+      });
+      renderFn = createPanelRenderer({ rootEl, controller: ctrl, doc: mockDoc });
+      await ctrl.refreshSnapshot({ force: true });
+      return { rootEl, ctrl };
+    };
+
+    // 1. Heading "工作流", no "6 步工作流", no Base <sha>, tab "成员与模型动态", strict member-first join
+    const snapActive = makeSnapshot({ convId, etag: "v31-ia-1" });
+    snapActive.workflow.baselineSha = "deadbeef";
+    snapActive.digest.planSummary = {
+      badge: "Plan 2/5",
+      roundCount: 2,
+      verdictTrail: ["REVISE", "PASS"],
+      latestFindingsCount: 0,
+      latestBlockingCount: 0,
+      latestSeverityCounts: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 },
+      latestVerdict: "PASS",
+      targetTab: "reviews"
+    };
+    snapActive.digest.codeSummary = {
+      badge: "Code 2/5",
+      roundCount: 2,
+      verdictTrail: ["REVISE", "REVISE"],
+      latestFindingsCount: 5,
+      latestBlockingCount: 3,
+      latestSeverityCounts: { CRITICAL: 1, HIGH: 1, MEDIUM: 1, LOW: 2 },
+      latestVerdict: "REVISE",
+      targetTab: "reviews"
+    };
+    snapActive.digest.activeAgents = [];
+    snapActive.agents = [
+      {
+        ...snapActive.agents[0],
+        agentId: "backend-core",
+        conversationId: workerMatchConv,
+        swarmRunId: "coding-run-v31",
+        name: "backend-core",
+        model: "gemini-4-hydrogen-high",
+        primaryModelLabel: "gemini-4-hydrogen-high",
+        outcome: "running",
+        group: "active",
+        touchedFileCount: 2,
+        liveAction: "Editing server.mjs"
+      },
+      {
+        ...snapActive.agents[0],
+        agentId: "stale-worker",
+        conversationId: workerStaleConv,
+        swarmRunId: "old-run-999",
+        name: "stale-worker",
+        model: "gemini-4-carbon-low",
+        primaryModelLabel: "gemini-4-carbon-low",
+        outcome: "waiting",
+        group: "current",
+        touchedFileCount: 9,
+        liveAction: "Stale row must not join"
+      }
+    ];
+    snapActive.swarm = {
+      runId: "coding-run-v31",
+      isStarting: false,
+      memberConvIds: [workerMatchConv],
+      memberAgentIds: ["backend-core"],
+      startupMilestones: [],
+      title: "v3.1.0 Swarm",
+      goalTitle: "UI Overhaul",
+      goalLine: "Notch panels",
+      isCurrentRun: true,
+      milestones: [],
+      boardTail: []
+    };
+
+    const { rootEl: r1, ctrl: c1 } = await renderWithSnap(snapActive);
+    const allText = r1.textContent;
+    assert.ok(allText.includes("工作流"), "Sidecar must render 工作流 heading");
+    assert.ok(allText.includes("计划 2/2") && allText.includes("代码 0/2"), "Sidecar pipeline badges must localize Plan/Code to 计划/代码");
+    assert.equal(allText.includes("6 步工作流"), false, "6 步工作流 heading must be removed");
+    assert.equal(/Base\s+[0-9a-f]{7,}/i.test(allText), false, "Base <sha> badge must be removed");
+    assert.equal(allText.includes("deadbeef"), false, "baselineSha value must not be rendered as Base badge");
+    assert.ok(allText.includes("成员与模型动态"), "Tab must be renamed to 成员与模型动态");
+    assert.equal(allText.includes("子代理与动态"), false, "Old tab label 子代理与动态 must be removed");
+
+    const tiles = r1.querySelectorAll(".digest-tile");
+    assert.match(tiles[0].textContent, /第 2 轮已通过/);
+    assert.match(tiles[0].getAttribute("title") || "", /R1 REVISE → R2 PASS/);
+    assert.match(tiles[2].textContent, /已审 2 轮 · 末轮待修 3 项/);
+    assert.match(tiles[2].getAttribute("title") || "", /R1 REVISE → R2 REVISE/);
+
+    const swarmCard = r1.querySelector(".swarm-panel");
+    assert.ok(swarmCard, ".swarm-panel must render");
+    assert.ok(swarmCard.textContent.includes("backend-core"), "matching member must appear in swarm card");
+    assert.ok(swarmCard.textContent.includes("gemini-4-hydrogen-high"), "member model must appear in swarm card");
+    assert.equal(swarmCard.textContent.includes("stale-worker"), false, "mismatched swarmRunId/memberConvIds worker must NOT appear in swarm card");
+    c1.dispose();
+
+    // 2. Additional formatVerdictDigest branches + startup phase with coordinator line
+    const snapStartup = makeSnapshot({ convId, etag: "v31-ia-2" });
+    snapStartup.digest.planSummary = {
+      badge: "Plan 2/5",
+      roundCount: 2,
+      verdictTrail: ["REVISE", "PASS"],
+      latestFindingsCount: 2,
+      latestBlockingCount: 0,
+      latestSeverityCounts: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 2 },
+      latestVerdict: "PASS",
+      targetTab: "reviews"
+    };
+    snapStartup.digest.codeSummary = {
+      badge: "Code 2/5",
+      roundCount: 2,
+      verdictTrail: ["REVISE", "REVISE"],
+      latestFindingsCount: 4,
+      latestBlockingCount: null,
+      latestSeverityCounts: null,
+      latestVerdict: "REVISE",
+      targetTab: "reviews"
+    };
+    snapStartup.digest.activeAgents = [];
+    snapStartup.agents = [];
+    snapStartup.swarm = {
+      runId: "coding-start-1",
+      isStarting: true,
+      memberConvIds: [],
+      memberAgentIds: [],
+      startupMilestones: [
+        { seq: 1, agent: "coordinator", summary: "正在拆解并行切片并准备启动成员", time: "2026-12-22T10:15:00.000Z" }
+      ],
+      title: "Starting Swarm",
+      goalTitle: "Startup",
+      goalLine: "Waiting for members",
+      isCurrentRun: true,
+      milestones: [],
+      boardTail: []
+    };
+    const { rootEl: r2, ctrl: c2 } = await renderWithSnap(snapStartup);
+    const tiles2 = r2.querySelectorAll(".digest-tile");
+    assert.match(tiles2[0].textContent, /第 2 轮已通过 · 含 2 项建议/);
+    assert.match(tiles2[2].textContent, /已审 2 轮 · 末轮要点 4 项/);
+    const startCard = r2.querySelector(".swarm-panel");
+    assert.ok(startCard);
+    assert.match(startCard.textContent, /准备中/);
+    assert.match(startCard.textContent, /正在拆解并行切片并准备启动成员/);
+    c2.dispose();
+
+    // 3. Closed unfinished worker renders 已关闭 (not green 已完工 0/1); monitor-only non-starting renders 监控中 (not 准备中)
+    const snapClosed = makeSnapshot({ convId, etag: "v31-ia-3" });
+    snapClosed.digest.activeAgents = [];
+    snapClosed.agents = [
+      {
+        ...snapClosed.agents[0],
+        agentId: "killed-worker",
+        conversationId: workerMatchConv,
+        swarmRunId: "coding-closed-1",
+        name: "killed-worker",
+        outcome: "closed",
+        group: "current"
+      }
+    ];
+    snapClosed.swarm = {
+      runId: "coding-closed-1",
+      isStarting: false,
+      memberConvIds: [workerMatchConv],
+      memberAgentIds: ["killed-worker"],
+      startupMilestones: [],
+      title: "Closed Swarm",
+      goalTitle: "",
+      goalLine: "",
+      isCurrentRun: true,
+      milestones: [],
+      boardTail: []
+    };
+    const { rootEl: r3, ctrl: c3 } = await renderWithSnap(snapClosed);
+    const closedCard = r3.querySelector(".swarm-panel");
+    assert.match(closedCard.textContent, /已关闭/);
+    assert.equal(closedCard.textContent.includes("已完工 0/1"), false, "closed unfinished worker must not render 已完工 0/1");
+    c3.dispose();
+
+    const snapMonOnly = makeSnapshot({ convId, etag: "v31-ia-4" });
+    snapMonOnly.digest.activeAgents = [];
+    snapMonOnly.agents = [];
+    snapMonOnly.swarm = {
+      runId: "mon-only-1",
+      isStarting: false,
+      memberConvIds: [],
+      memberAgentIds: [],
+      startupMilestones: [],
+      title: "Mon Only",
+      goalTitle: "",
+      goalLine: "",
+      isCurrentRun: true,
+      milestones: [],
+      boardTail: []
+    };
+    const { rootEl: r4, ctrl: c4 } = await renderWithSnap(snapMonOnly);
+    const monCard = r4.querySelector(".swarm-panel");
+    assert.match(monCard.textContent, /监控中/);
+    assert.equal(monCard.textContent.includes("准备中"), false, "non-starting swarm must not render 准备中");
+    assert.equal(monCard.querySelector(".swarm-startup-row"), null, "non-starting swarm must not render startup row");
+    assert.equal(monCard.textContent.includes("协调者已启动协作"), false, "non-starting swarm must not render startup copy");
+    c4.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("v3.1 dual-panel smooth rounded frosted card CSS contract in settings.css and styles.css (no pixel notches)", () => {
+  const cases = [
+    { file: "settings.css", hosts: [".omt-group", ".section-card", ".omt-drawer"] },
+    { file: "styles.css", hosts: [".omt-group", ".panel", ".topbar-card", ".swarm-panel", ".agent-card", ".digest-tile"] }
+  ];
+
+  for (const { file, hosts } of cases) {
+    const css = fs.readFileSync(path.join(rootDir, "mcp", "ui", file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const blocks = parseCssRuleBlocks(css);
+    const topRules = blocks.filter((b) => Boolean(b.selector));
+
+    assert.equal(css.includes("--omt-notch-"), false, `${file} must not retain pixel-notch CSS variables`);
+    assert.equal(/clip-path\s*:\s*polygon\(\s*12px/i.test(css), false, `${file} must not retain pixel-notch clip-path polygons`);
+
+    for (const h of hosts) {
+      const hasNotchPseudo = topRules.some((b) =>
+        splitTopLevelCommas(b.selector).some((s) => s === `${h}::before` || s === `${h}::after`)
+      );
+      assert.equal(hasNotchPseudo, false, `${file} must not define pixel-notch pseudo-elements on ${h}`);
+    }
+
+    const surfaceRules = topRules.filter((b) =>
+      splitTopLevelCommas(b.selector).some((s) => hosts.includes(s)) &&
+      /border-radius\s*:/i.test(b.body) &&
+      /backdrop-filter\s*:\s*var\(--omt-backdrop\)/i.test(b.body)
+    );
+    const coveredHosts = new Set(surfaceRules.flatMap((b) => splitTopLevelCommas(b.selector)));
+    for (const h of hosts) {
+      assert.ok(coveredHosts.has(h), `${file} must define rounded frosted surface rule for ${h}`);
+    }
+
+    // Accessibility fallbacks: forced-colors & prefers-reduced-transparency
+    const forcedBlocks = blocks.filter((b) => b.media && /forced-colors\s*:\s*active/i.test(b.media));
+    assert.ok(forcedBlocks.length > 0, `${file} must include @media (forced-colors: active)`);
+    const forcedText = forcedBlocks.map((b) => b.body).join("\n");
+    assert.match(forcedText, /CanvasText/i, `${file} forced-colors must restore CanvasText border`);
+
+    const reducedBlocks = blocks.filter((b) => b.media && /prefers-reduced-transparency\s*:\s*reduce/i.test(b.media));
+    assert.ok(reducedBlocks.length > 0, `${file} must include @media (prefers-reduced-transparency: reduce)`);
+    const reducedText = reducedBlocks.map((b) => b.body).join("\n");
+    assert.match(reducedText, /backdrop-filter\s*:\s*none/i, `${file} prefers-reduced-transparency must disable backdrop-filter`);
+    assert.match(reducedText, /\[data-theme="dark"\]\[data-palette="slate"\]/i, `${file} reduced-transparency must override matte dark palette specificity`);
+    assert.match(reducedText, /\[data-theme="light"\]\[data-palette="sand"\]/i, `${file} reduced-transparency must override matte light palette specificity`);
+  }
+});
+
+test("v3.1.0 Control Center 当前分工 overview displays configured plan/code review round caps", async () => {
+  const prevDoc = globalThis.document;
+  const doc = createMockDocument();
+  globalThis.document = doc;
+  try {
+    const rootEl = doc.createElement("div");
+    const payload = makeRichSettingsPayload();
+    payload.settings.reviewPolicies = { plan: "converge_5", code: "converge_3" };
+    const mockApp = {
+      async callServerTool(req) {
+        if (req.name === "workflow_app_get_settings") return { structuredContent: payload };
+        return { structuredContent: {} };
+      }
+    };
+    let renderFn = () => {};
+    const ctrl = createSettingsController({ app: mockApp, onRender: () => renderFn() });
+    renderFn = createSettingsRenderer({ rootEl, controller: ctrl, doc });
+    await ctrl.loadSettings();
+
+    const nav = rootEl.querySelector(".topology-card");
+    assert.match(nav.querySelector('[data-topo-stage="plan"]').textContent, /最多 5 轮/);
+    assert.match(nav.querySelector('[data-topo-stage="code"]').textContent, /最多 3 轮/);
+
+    ctrl.state.draftSettings.reviewPolicies = { plan: "quick_1", code: "pass_early" };
+    renderFn();
+    const nav2 = rootEl.querySelector(".topology-card");
+    assert.match(nav2.querySelector('[data-topo-stage="plan"]').textContent, /1 轮快速/);
+    assert.equal(nav2.querySelector('[data-topo-stage="plan"]').textContent.includes("quick_1"), false);
+    assert.match(nav2.querySelector('[data-topo-stage="code"]').textContent, /最多 2 轮/);
     ctrl.dispose();
   } finally {
     globalThis.document = prevDoc;

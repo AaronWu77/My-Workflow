@@ -63,7 +63,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const DEFAULT_SETTINGS_HTML_PATH = path.join(__dirname, "dist", "settings.html");
 export const SETTINGS_APP_URI = "ui://my-workflow/settings.html";
-export const SERVER_VERSION = "3.0.0";
+export const SERVER_VERSION = "3.1.0";
 
 const reviewPolicySchema = z.enum(REVIEW_POLICIES);
 const effortSchema = z.enum(["follow", "low", "medium", "high", "xhigh", "max"]);

@@ -14,7 +14,7 @@ import {
 
 /* global __MY_WORKFLOW_VERSION__ */
 export const CLIENT_VERSION =
-  typeof __MY_WORKFLOW_VERSION__ === "string" ? __MY_WORKFLOW_VERSION__ : "3.0.0";
+  typeof __MY_WORKFLOW_VERSION__ === "string" ? __MY_WORKFLOW_VERSION__ : "3.1.0";
 
 const POLL_INTERVAL_MS = 1500;
 const EMPTY_POLL_INTERVAL_MS = 2500;
@@ -302,6 +302,26 @@ export function fmtTokens(n) {
   return String(Math.round(v));
 }
 
+/** Clean raw plan/conversation titles by stripping Markdown noise and mechanical plan-doc prefixes. */
+export function cleanTaskDisplayTitle(raw) {
+  if (typeof raw !== "string") return "";
+  let s = raw
+    .replace(/^#+\s*/, "")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  const stripped = s
+    .replace(
+      /^(?:(?:final|execution|implementation|technical|detailed)\s+)*plan(?:\s+v?\d+(?:\.\d+)*)?(?:\s*\([^)]*\))?\s*[:：—–-]\s*/i,
+      ""
+    )
+    .replace(/^(?:最终|初版|详细|执行)?计划(?:\s*v?\d+(?:\.\d+)*)?\s*[:：—–-]\s*/i, "")
+    .trim();
+  return stripped || s;
+}
+
 /** Format an ISO timestamp as relative time or short MM-DD HH:MM. */
 export function fmtTimeAgo(iso) {
   if (!iso) return "";
@@ -317,6 +337,23 @@ export function fmtTimeAgo(iso) {
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
   return `${mo}-${day} ${hh}:${mm}`;
+}
+
+/** Format an ISO timestamp or clock string concisely as HH:MM. */
+export function fmtShortTime(isoOrStr) {
+  if (!isoOrStr) return "";
+  const raw = String(isoOrStr).trim();
+  if (!raw) return "";
+  const clockMatch = raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (clockMatch) {
+    return `${clockMatch[1].padStart(2, "0")}:${clockMatch[2]}`;
+  }
+  const ms = Date.parse(raw);
+  if (Number.isFinite(ms)) {
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+  return raw;
 }
 
 /** Format elapsed duration since a start timestamp as Xs or XmYYs. */
@@ -1670,6 +1707,12 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
               { className: "agent-identity" },
               el("span", { className: `status-dot ${meta.cls}`, "aria-hidden": "true" }),
               el("span", { className: "agent-name", textContent: a.name || a.agentId }),
+              modelLabel
+                ? el("span", {
+                    className: `meta-chip model-pill${a.isReviewEngineModel ? " model-engine" : ""}`,
+                    textContent: modelLabel
+                  })
+                : null,
               el("span", {
                 className: `badge ${a.kind === "swarm" ? "teal" : "blue"}`,
                 textContent: a.roleLabel || (a.kind === "swarm" ? "Swarm" : "Subagent")
@@ -1706,12 +1749,6 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           el(
             "div",
             { className: "agent-meta-row" },
-            modelLabel
-              ? el("span", {
-                  className: a.isReviewEngineModel ? "meta-chip model-engine" : "meta-chip",
-                  textContent: modelLabel
-                })
-              : null,
             a.workspaceLabel
               ? el("span", {
                   className: "meta-chip",
@@ -1726,7 +1763,13 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
               `${scopeLabel} `,
               el("b", { textContent: fmtTokens(a.totalTokens) })
             ),
-            a.updatedAt ? el("span", { className: "meta-time", textContent: fmtTimeAgo(a.updatedAt) }) : null
+            a.updatedAt
+              ? el("span", {
+                  className: "meta-time",
+                  title: a.updatedAt,
+                  textContent: fmtShortTime(a.updatedAt)
+                })
+              : null
           )
         ),
         canJumpConv ? makeOpenConvButton(a, `open-conv:${a.agentId}`) : null
@@ -1776,11 +1819,64 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     );
   }
 
-  function renderSwarmCard(sw, convId, runKey) {
+  function renderSwarmCard(sw, snap, convId, runKey) {
+    const memberConvSet = new Set(sw.memberConvIds);
+    const members = snap.agents.filter(
+      (a) => a.conversationId && memberConvSet.has(a.conversationId) && a.swarmRunId === sw.runId
+    );
+    const startupMilestones = sw.startupMilestones;
     const milestones = sw.milestones;
+    const rawMilestones = members.length === 0 && startupMilestones.length > 0 ? startupMilestones : milestones;
     const tail = sw.boardTail;
+    const rawCount = Math.max(tail.length, rawMilestones.length);
+    const totalTouchedFiles = snap.digest.swarmSummary.touchedFileCount;
 
-    const boardContent =
+    let statusPill = sw.isStarting ? { cls: "warn", text: "准备中" } : { cls: "", text: "监控中" };
+    if (members.length > 0) {
+      const runningCount = members.filter((m) => m.outcome === "running").length;
+      const waitingCount = members.filter((m) => m.outcome === "waiting").length;
+      const errorCount = members.filter((m) => m.outcome === "error").length;
+      const completedCount = members.filter((m) => m.outcome === "completed").length;
+      if (errorCount > 0) statusPill = { cls: "err", text: "含异常" };
+      else if (runningCount > 0) statusPill = { cls: "teal", text: `${runningCount} 运行中` };
+      else if (waitingCount > 0) statusPill = { cls: "warn", text: `${waitingCount} 等待` };
+      else if (completedCount === 0) statusPill = { cls: "", text: "已关闭" };
+      else if (completedCount < members.length) statusPill = { cls: "warn", text: `已完工 ${completedCount}/${members.length}` };
+      else statusPill = { cls: "ok", text: `已完工 ${completedCount}/${members.length}` };
+    }
+
+    const latestStartup =
+      startupMilestones.length > 0
+        ? startupMilestones[startupMilestones.length - 1]
+        : milestones.length > 0
+          ? milestones[milestones.length - 1]
+          : null;
+
+    const boardContent = el(
+      "div",
+      { className: "board-raw-wrap" },
+      rawMilestones.length > 0
+        ? el(
+            "div",
+            { className: "milestone-list" },
+            rawMilestones.map((ms) =>
+              el(
+                "div",
+                { className: "milestone-item" },
+                el("span", { className: "milestone-seq", textContent: `#${ms.seq}` }),
+                el("span", { className: "milestone-agent", textContent: ms.agent }),
+                el("span", { className: "milestone-summary", title: ms.summary, textContent: ms.summary }),
+                ms.time
+                  ? el("span", {
+                      className: "milestone-time",
+                      title: ms.time,
+                      textContent: fmtShortTime(ms.time)
+                    })
+                  : null
+              )
+            )
+          )
+        : null,
       tail.length > 0
         ? el(
             "div",
@@ -1799,7 +1895,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
                         el("span", { className: "board-msg-agent", textContent: `#${m.seq} ${m.agent}` }),
                         m.kind ? el("span", { className: "badge", textContent: m.kind }) : null
                       ),
-                      el("span", { textContent: m.time || "" })
+                      el("span", { title: m.time || undefined, textContent: fmtShortTime(m.time) })
                     ),
                     scopedDisclosure(
                       convId,
@@ -1826,49 +1922,109 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
                         el("span", { className: "board-msg-agent", textContent: `#${m.seq} ${m.agent}` }),
                         m.kind ? el("span", { className: "badge", textContent: m.kind }) : null
                       ),
-                      el("span", { textContent: m.time || "" })
+                      el("span", { title: m.time || undefined, textContent: fmtShortTime(m.time) })
                     ),
                     el("div", { className: "board-msg-text" }, renderMentionText(m.text))
                   )
             )
           )
-        : el("div", { className: "empty-hint", textContent: "留言板暂无消息" });
+        : rawMilestones.length === 0
+          ? el("div", { className: "empty-hint", textContent: "留言板暂无消息" })
+          : null
+    );
 
     return el(
       "section",
-      { className: "swarm-panel", "aria-label": "Swarm 协作进展" },
+      { className: "swarm-panel", "aria-label": "并行编码协作进展" },
       el(
         "div",
         { className: "pipeline-head" },
-        el("span", {
-          className: "pipeline-title",
-          textContent: `Swarm 协作进展 · ${sw.title || "协作面板"}`
-        }),
-        sw.goalTitle ? el("span", { className: "badge accent", textContent: sw.goalTitle }) : null
+        el("span", { className: "pipeline-title", textContent: "并行编码" }),
+        el(
+          "div",
+          { className: "badge-row" },
+          el("span", { className: `badge ${statusPill.cls}`, textContent: statusPill.text }),
+          totalTouchedFiles > 0
+            ? el("span", { className: "badge", textContent: `改 ${totalTouchedFiles} 文件` })
+            : null
+        )
       ),
-      sw.goalLine ? el("div", { className: "swarm-goal", textContent: sw.goalLine }) : null,
-      milestones.length > 0
+      members.length > 0
         ? el(
             "div",
-            { className: "milestone-list" },
-            milestones.map((ms) =>
-              el(
+            { className: "swarm-member-list" },
+            members.map((m) => {
+              const meta = outcomeMeta(m.outcome);
+              const isLive = m.outcome === "running" || m.outcome === "waiting" || m.outcome === "error";
+              const summaryText = isLive
+                ? m.liveAction || m.currentAction || ""
+                : m.resultSummary || m.taskGoal || "";
+              const detailParts = [];
+              if (m.touchedFileCount > 0) detailParts.push(`改 ${m.touchedFileCount} 文件`);
+              if (summaryText) detailParts.push(summaryText);
+              const detailText = detailParts.join(" · ");
+              const memberModel = m.primaryModelLabel || m.model || null;
+              return el(
                 "div",
-                { className: "milestone-item" },
-                el("span", { className: "milestone-seq", textContent: `#${ms.seq}` }),
-                el("span", { className: "milestone-agent", textContent: ms.agent }),
-                el("span", { className: "milestone-summary", title: ms.summary, textContent: ms.summary }),
-                ms.time ? el("span", { className: "milestone-time", textContent: ms.time }) : null
-              )
-            )
+                { className: "swarm-member-row", "data-member-conv-id": m.conversationId },
+                el(
+                  "div",
+                  { className: "swarm-member-row1" },
+                  el(
+                    "div",
+                    { className: "swarm-member-identity" },
+                    el("span", { className: `status-dot ${meta.cls}`, "aria-hidden": "true" }),
+                    el("span", { className: "swarm-member-name", textContent: m.name || m.agentId }),
+                    memberModel ? el("span", { className: "meta-chip model-pill", textContent: memberModel }) : null
+                  ),
+                  el("span", { className: `badge ${meta.badgeCls}`, textContent: meta.label })
+                ),
+                detailText || m.updatedAt
+                  ? el(
+                      "div",
+                      { className: "swarm-member-row2" },
+                      el("span", {
+                        className: "swarm-member-detail",
+                        title: detailText || undefined,
+                        textContent: detailText
+                      }),
+                      m.updatedAt
+                        ? el("span", {
+                            className: "swarm-member-time",
+                            title: m.updatedAt,
+                            textContent: fmtShortTime(m.updatedAt)
+                          })
+                        : null
+                    )
+                  : null
+              );
+            })
           )
-        : null,
+        : sw.isStarting
+          ? el(
+              "div",
+              { className: "swarm-startup-row" },
+              el("span", { className: "status-dot waiting", "aria-hidden": "true" }),
+              el("span", {
+                className: "swarm-member-detail",
+                title: latestStartup?.summary || undefined,
+                textContent: latestStartup?.summary || "协调者已启动协作，等待成员加入…"
+              }),
+              latestStartup?.time
+                ? el("span", {
+                    className: "swarm-member-time",
+                    title: latestStartup.time,
+                    textContent: fmtShortTime(latestStartup.time)
+                  })
+                : null
+            )
+          : null,
       scopedDisclosure(
         convId,
         runKey,
         "swarm-board",
         false,
-        el("span", { textContent: `留言板动态 (${tail.length})` }),
+        el("span", { textContent: `原始协作留言板 (${rawCount})` }),
         boardContent,
         "swarm-board-disclosure"
       )
@@ -1882,7 +2038,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     const children = [];
 
     if (snap.swarm && snap.swarm.isCurrentRun) {
-      children.push(renderSwarmCard(snap.swarm, convId, runKey));
+      children.push(renderSwarmCard(snap.swarm, snap, convId, runKey));
     }
 
     const activeGroup = agents.filter((a) => a.group === "active");
@@ -2229,12 +2385,35 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     );
   }
 
-  function formatVerdictDigest(summary, findingsCount) {
-    if (summary.verdictTrail.length > 0) {
-      const trail = summary.verdictTrail.map((v, idx) => `R${idx + 1} ${v}`).join(" → ");
-      return findingsCount > 0 ? `${trail} · ${findingsCount} 项要点` : trail;
+  function formatVerdictDigest(summary) {
+    const { roundCount, latestFindingsCount, latestBlockingCount, latestVerdict } = summary;
+    if (roundCount === 0) return "待审核";
+    if (latestVerdict === "PASS") {
+      return latestFindingsCount > 0
+        ? `第 ${roundCount} 轮已通过 · 含 ${latestFindingsCount} 项建议`
+        : `第 ${roundCount} 轮已通过`;
     }
-    return findingsCount > 0 ? `${findingsCount} 项要点` : summary.latestVerdict || "待审核";
+    if (latestVerdict === "REVISE") {
+      if (latestBlockingCount !== null && latestBlockingCount > 0) {
+        return `已审 ${roundCount} 轮 · 末轮待修 ${latestBlockingCount} 项`;
+      }
+      if (latestFindingsCount > 0) {
+        return `已审 ${roundCount} 轮 · 末轮要点 ${latestFindingsCount} 项`;
+      }
+      return `已审 ${roundCount} 轮 · 待修订`;
+    }
+    return `已审 ${roundCount} 轮 · ${latestVerdict || "待审核"}`;
+  }
+
+  function formatVerdictTrailTitle(summary, fallback) {
+    if (summary.verdictTrail.length > 0) {
+      return summary.verdictTrail.map((v, idx) => `R${idx + 1} ${v}`).join(" → ");
+    }
+    return fallback;
+  }
+
+  function localizePhaseBadge(raw) {
+    return raw.replace(/^Plan\s+/, "计划 ").replace(/^Code\s+/, "代码 ");
   }
 
   function renderDigestCard(snap) {
@@ -2248,7 +2427,8 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       (ag) => ag.kind === "swarm" && ag.group !== "archived" && ag.outcome === "waiting"
     ).length;
 
-    const planDetail = formatVerdictDigest(planS, planS.totalFindings);
+    const planDetail = formatVerdictDigest(planS);
+    const planTitle = formatVerdictTrailTitle(planS, planDetail);
     const swarmParts = [];
     if (swarmS.totalWorkers > 0) {
       if (swarmS.runningWorkers > 0) swarmParts.push(`${swarmS.runningWorkers} 运行`);
@@ -2260,12 +2440,15 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       swarmParts.length > 0
         ? swarmParts.join(" · ")
         : swarmS.totalWorkers === 0
-          ? "尚未启动"
+          ? snap.swarm?.isCurrentRun && snap.swarm?.isStarting
+            ? "准备中"
+            : "尚未启动"
           : swarmS.completedWorkers > 0
             ? "协作完成"
             : "已关闭";
     const swarmBadge = swarmS.totalWorkers > 0 ? `${swarmS.completedWorkers}/${swarmS.totalWorkers}` : "0/0";
-    const codeDetail = formatVerdictDigest(codeS, codeS.latestFindingsCount);
+    const codeDetail = formatVerdictDigest(codeS);
+    const codeTitle = formatVerdictTrailTitle(codeS, codeDetail);
 
     const docRef = activeDoc();
     return el(
@@ -2302,6 +2485,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           {
             type: "button",
             className: "digest-tile omt-tile",
+            title: planTitle,
             onclick: () => controller.jumpToTab(planS.targetTab || "reviews")
           },
           docRef
@@ -2316,13 +2500,13 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           el(
             "div",
             { className: "digest-tile-head" },
-            el("span", { className: "digest-tile-title", textContent: "计划双审" }),
+            el("span", { className: "digest-tile-title", textContent: "计划审核" }),
             el("span", {
               className: `badge ${planS.latestVerdict === "PASS" ? "ok" : planS.latestVerdict === "REVISE" ? "warn" : ""}`,
-              textContent: planS.badge || "0/2"
+              textContent: localizePhaseBadge(planS.badge || "0/2")
             })
           ),
-          el("div", { className: "digest-tile-sub", title: planDetail, textContent: planDetail })
+          el("div", { className: "digest-tile-sub", title: planTitle, textContent: planDetail })
         ),
         el(
           "button",
@@ -2343,7 +2527,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           el(
             "div",
             { className: "digest-tile-head" },
-            el("span", { className: "digest-tile-title", textContent: "Swarm 编码" }),
+            el("span", { className: "digest-tile-title", textContent: "并行编码" }),
             el("span", {
               className: `badge ${swarmS.errorWorkers > 0 ? "err" : swarmS.runningWorkers > 0 ? "teal" : swarmS.totalWorkers > 0 && swarmS.completedWorkers === swarmS.totalWorkers ? "ok" : ""}`,
               textContent: swarmBadge
@@ -2356,6 +2540,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           {
             type: "button",
             className: "digest-tile omt-tile",
+            title: codeTitle,
             onclick: () => controller.jumpToTab(codeS.targetTab || "reviews")
           },
           docRef
@@ -2370,13 +2555,13 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           el(
             "div",
             { className: "digest-tile-head" },
-            el("span", { className: "digest-tile-title", textContent: "代码双审" }),
+            el("span", { className: "digest-tile-title", textContent: "代码审核" }),
             el("span", {
               className: `badge ${codeS.latestVerdict === "PASS" ? "ok" : codeS.latestVerdict === "REVISE" ? "warn" : ""}`,
-              textContent: codeS.badge || "0/2"
+              textContent: localizePhaseBadge(codeS.badge || "0/2")
             })
           ),
-          el("div", { className: "digest-tile-sub", title: codeDetail, textContent: codeDetail })
+          el("div", { className: "digest-tile-sub", title: codeTitle, textContent: codeDetail })
         )
       )
     );
@@ -2658,44 +2843,47 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
         dotMatrixBanner,
         el(
           "div",
-          { className: "topbar-row1" },
-          el("div", { className: "brand" }, el("span", { textContent: "My Workflow" })),
+          { className: "topbar-card omt-group topbar-card-compact" },
+          el("div", {
+            className: "topbar-conv-title",
+            textContent: st.selectedArchiveId ? "正在切换历史轮次…" : "当前会话"
+          }),
           el(
             "div",
-            { className: "topbar-right" },
-            isSelectedArchive
-              ? el("span", { className: "badge archive-readonly-badge", textContent: "历史只读" })
-              : null,
-            isSelectedArchive
-              ? el("button", {
-                  type: "button",
-                  className: "icon-btn return-live-btn",
-                  "data-focus-key": "return-live-btn",
-                  textContent: "返回当前轮次",
-                  onclick: () => controller.selectArchive(null)
-                })
-              : null,
-            el("button", {
-              type: "button",
-              className: "icon-btn",
-              "data-focus-key": "refresh-btn",
-              disabled: st.refreshing,
-              textContent: st.refreshing ? "刷新中…" : "↻ 刷新",
-              onclick: () => void controller.refreshSnapshot({ force: true })
-            })
-          )
-        ),
-        archiveSelectNode
-          ? el(
+            { className: "topbar-meta-row" },
+            el(
               "div",
-              { className: "topbar-row2" },
-              el("div", {
-                className: "topbar-conv-title",
-                textContent: st.selectedArchiveId ? "正在切换历史轮次…" : "当前会话"
-              }),
+              { className: "topbar-meta-left" },
+              isSelectedArchive
+                ? el("span", { className: "badge archive-readonly-badge", textContent: "历史只读" })
+                : null,
               archiveSelectNode
+            ),
+            el(
+              "div",
+              { className: "topbar-meta-right" },
+              isSelectedArchive
+                ? el("button", {
+                    type: "button",
+                    className: "icon-btn return-live-btn",
+                    "data-focus-key": "return-live-btn",
+                    textContent: "返回当前轮次",
+                    onclick: () => controller.selectArchive(null)
+                  })
+                : null,
+              el("button", {
+                type: "button",
+                className: `icon-btn refresh-icon-btn${st.refreshing ? " is-spinning" : ""}`,
+                "data-focus-key": "refresh-btn",
+                "aria-label": st.refreshing ? "正在刷新" : "刷新进度",
+                title: st.refreshing ? "正在刷新…" : "刷新进度",
+                disabled: st.refreshing,
+                textContent: "↻",
+                onclick: () => void controller.refreshSnapshot({ force: true })
+              })
             )
-          : null
+          )
+        )
       );
 
       let cardContent;
@@ -2753,7 +2941,10 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     const reviewsCount = snap.reviews.length;
     const isReadOnlyArchive = snap.readOnlyArchive === true;
     const isDone = wf.stepNumber === 6 && !wf.isRunning;
-    const currentTitle = selectedConv?.title || (selectedId ? selectedId.slice(0, 8) : "当前会话");
+    const rawTitle = selectedConv?.title || (selectedId ? selectedId.slice(0, 8) : "当前会话");
+    const currentTitle = cleanTaskDisplayTitle(rawTitle) || rawTitle;
+    const updatedAgo = fmtTimeAgo(snap.generatedAt);
+    const waitingStatusText = updatedAgo ? `等待输入 · ${updatedAgo}` : "等待输入";
 
     const topbar = el(
       "header",
@@ -2761,68 +2952,61 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       dotMatrixBanner,
       el(
         "div",
-        { className: "topbar-row1" },
-        el(
-          "div",
-          { className: "brand" },
-          el("span", {
-            className: `status-dot ${isReadOnlyArchive ? "closed" : wf.isRunning ? "running" : isDone ? "completed" : "waiting"}`,
-            "aria-hidden": "true"
-          }),
-          el("span", { textContent: "My Workflow" })
-        ),
-        el(
-          "div",
-          { className: "topbar-right" },
-          isReadOnlyArchive
-            ? el("span", { className: "badge archive-readonly-badge", textContent: "历史只读" })
-            : el(
-                "span",
-                {
-                  className: `status-pill ${wf.isRunning ? "running" : isDone ? "done" : ""}`,
-                  role: "status",
-                  "aria-live": "polite"
-                },
-                el("span", {
-                  className: `status-dot ${wf.isRunning ? "running" : isDone ? "completed" : "waiting"}`,
-                  "aria-hidden": "true"
-                }),
-                el("span", {
-                  textContent: wf.isRunning
-                    ? "运行中"
-                    : isDone
-                      ? "已完成"
-                      : fmtTimeAgo(snap.generatedAt) || "空闲"
-                })
-              ),
-          isReadOnlyArchive
-            ? el("button", {
-                type: "button",
-                className: "icon-btn return-live-btn",
-                "data-focus-key": "return-live-btn",
-                textContent: "返回当前轮次",
-                onclick: () => controller.selectArchive(null)
-              })
-            : null,
-          el("button", {
-            type: "button",
-            className: "icon-btn",
-            "data-focus-key": "refresh-btn",
-            disabled: st.refreshing,
-            textContent: st.refreshing ? "刷新中…" : "↻ 刷新",
-            onclick: () => void controller.refreshSnapshot({ force: true })
-          })
-        )
-      ),
-      el(
-        "div",
-        { className: "topbar-row2" },
-        el("div", {
+        { className: "topbar-card omt-group" },
+        el("h1", {
           className: "topbar-conv-title",
-          title: selectedConv?.title || selectedId || "当前会话",
+          title: rawTitle,
           textContent: currentTitle
         }),
-        archiveSelectNode
+        el(
+          "div",
+          { className: "topbar-meta-row" },
+          el(
+            "div",
+            { className: "topbar-meta-left" },
+            isReadOnlyArchive
+              ? el("span", { className: "badge archive-readonly-badge", textContent: "历史只读" })
+              : el(
+                  "span",
+                  {
+                    className: `status-pill ${wf.isRunning ? "running" : isDone ? "done" : ""}`,
+                    role: "status",
+                    "aria-live": "polite"
+                  },
+                  el("span", {
+                    className: `status-dot ${wf.isRunning ? "running" : isDone ? "completed" : "waiting"}`,
+                    "aria-hidden": "true"
+                  }),
+                  el("span", {
+                    textContent: wf.isRunning ? "运行中" : isDone ? "已完成" : waitingStatusText
+                  })
+                ),
+            archiveSelectNode
+          ),
+          el(
+            "div",
+            { className: "topbar-meta-right" },
+            isReadOnlyArchive
+              ? el("button", {
+                  type: "button",
+                  className: "icon-btn return-live-btn",
+                  "data-focus-key": "return-live-btn",
+                  textContent: "返回当前轮次",
+                  onclick: () => controller.selectArchive(null)
+                })
+              : null,
+            el("button", {
+              type: "button",
+              className: `icon-btn refresh-icon-btn${st.refreshing ? " is-spinning" : ""}`,
+              "data-focus-key": "refresh-btn",
+              "aria-label": st.refreshing ? "正在刷新" : "刷新进度",
+              title: st.refreshing ? "正在刷新…" : "刷新进度",
+              disabled: st.refreshing,
+              textContent: "↻",
+              onclick: () => void controller.refreshSnapshot({ force: true })
+            })
+          )
+        )
       )
     );
 
@@ -2830,31 +3014,24 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
 
     const pipelinePanel = el(
       "section",
-      { className: "panel pipeline-panel omt-group", "aria-label": "6 步工作流流水线" },
+      { className: "panel pipeline-panel omt-group", "aria-label": "工作流进度" },
       el(
         "div",
         { className: "pipeline-head" },
         el("span", {
           className: "pipeline-title omt-title-with-glyph"
-        }, d ? buildDotGlyph(d, "flow", isDone ? "ok" : "accent") : null, el("span", { textContent: "6 步工作流" })),
+        }, d ? buildDotGlyph(d, "flow", isDone ? "ok" : "accent") : null, el("span", { textContent: "工作流" })),
         el(
           "div",
           { className: "badge-row" },
           el("span", {
             className: `badge ${wf.planRound > 0 ? "accent" : ""}`,
-            textContent: wf.planBadge
+            textContent: localizePhaseBadge(wf.planBadge)
           }),
           el("span", {
             className: `badge ${wf.codeRound > 0 ? "blue" : ""}`,
-            textContent: wf.codeBadge
-          }),
-          wf.baselineSha
-            ? el("span", {
-                className: "badge",
-                title: wf.baselineSha,
-                textContent: `Base ${String(wf.baselineSha).slice(0, 7)}`
-              })
-            : null
+            textContent: localizePhaseBadge(wf.codeBadge)
+          })
         )
       ),
       el(
@@ -2911,7 +3088,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           "aria-selected": st.activeTab === "agents" ? "true" : "false",
           onclick: () => controller.setTab("agents")
         },
-        "子代理与动态",
+        "成员与模型动态",
         el("span", { className: "tab-count", textContent: String(currentAgentCount) })
       ),
       el(

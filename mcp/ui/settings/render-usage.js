@@ -406,10 +406,8 @@ export function createUsageRenderer({
               el(
                 "div",
                 { className: "req-row-top" },
-                el("span", { className: `pill-host${isRemote ? " remote" : ""}`, textContent: r.hostBadge || "本地" }),
-                r.modeBadge ? el("span", { className: "pill-mode", textContent: r.modeBadge }) : null,
-                buildTransportBadge(r),
-                r.engine === "native_http_chat" ? el("span", { className: "pill-engine", textContent: "HTTP Chat" }) : null,
+                el("b", { className: "req-model", textContent: r.model || "—" }),
+                r.elapsed ? el("span", { className: "req-elapsed mono", textContent: r.elapsed }) : null,
                 isActive
                   ? el(
                       "span",
@@ -419,8 +417,9 @@ export function createUsageRenderer({
                     )
                   : isFailed
                     ? el("span", { className: "badge err", textContent: r.status === "cancelled" ? "已取消" : "失败" })
-                    : null,
-                el("b", { className: "req-model", textContent: r.model || "—" }),
+                    : r.status === "completed" || r.status === "done" || r.status === "ok"
+                      ? el("span", { className: "badge ok", textContent: "完成" })
+                      : null,
                 r.categoryText ? el("span", { className: "req-cat", textContent: r.categoryText }) : null
               ),
               el(
@@ -432,9 +431,12 @@ export function createUsageRenderer({
               el(
                 "div",
                 { className: "req-row-meta" },
+                el("span", { className: `pill-host${isRemote ? " remote" : ""}`, textContent: r.hostBadge || "本地" }),
+                r.modeBadge ? el("span", { className: "pill-mode", textContent: r.modeBadge }) : null,
+                buildTransportBadge(r),
+                r.engine === "native_http_chat" ? el("span", { className: "pill-engine", textContent: "HTTP Chat" }) : null,
                 el("span", null, "思考 ", el("b", { textContent: r.effort || "—" }), effortNote),
-                el("span", null, "日志大小 ", el("b", { textContent: fmtBytes(r.sizeBytes) })),
-                r.elapsed ? el("span", null, "耗时 ", el("b", { textContent: r.elapsed })) : null
+                el("span", null, "日志大小 ", el("b", { textContent: fmtBytes(r.sizeBytes) }))
               )
             ),
             el(

@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { extractMarkdownOutline } from "../../mcp/ui/markdown.js";
-import { readWorkflowSettings, resolveRuntimeContext } from "./settings.mjs";
+import { readWorkflowSettings, resolveEffectiveCodingRoute, resolveRuntimeContext } from "./settings.mjs";
 import { SEVERITY_LINE_RE, SEVERITY_SUMMARY_RE, normalizeSeverity } from "./severity.mjs";
 import {
   ACTIVE_AUDIT_STATUSES,
@@ -16,6 +16,7 @@ import {
   buildWorkflowSummary,
   isAuditManagedAlive,
   isCommittedArchiveDirName,
+  isNativeSwarmCodingKind,
   listCommittedArchiveEntries,
   normalizeState,
   readState,
@@ -621,6 +622,7 @@ export function cleanAgentMessage(text) {
   s = keptLines.join("\n").trim();
   s = s.replace(/^(?:@[a-z0-9_-]+\s*)+/i, "");
   s = s.replace(/\[done\]\s*/gi, "");
+  s = s.replace(/\[run:[^\]\s]+\]\s*/gi, "");
   s = s.replace(/^(?:@[a-z0-9_-]+\s*)+/i, "");
   return s.trim();
 }
@@ -1110,6 +1112,21 @@ function parseBoardLine(trimmed, seqFallback) {
   const time = String(entry.time || "");
   const kind = entry.kind ?? null;
   const isBrief = kind === "brief";
+  const conversationId =
+    typeof entry.conversation_id === "string" && entry.conversation_id.trim()
+      ? entry.conversation_id.trim()
+      : typeof entry.conversationId === "string" && entry.conversationId.trim()
+        ? entry.conversationId.trim()
+        : null;
+  const textRunMatch = text.match(/\[run:([^\]\s]+)\]/i);
+  const runId =
+    typeof entry.run_id === "string" && entry.run_id.trim()
+      ? entry.run_id.trim()
+      : typeof entry.runId === "string" && entry.runId.trim()
+        ? entry.runId.trim()
+        : textRunMatch
+          ? textRunMatch[1]
+          : null;
   return {
     key: seq > 0 ? `seq:${seq}` : `idx:${seqFallback}`,
     seq,
@@ -1119,6 +1136,8 @@ function parseBoardLine(trimmed, seqFallback) {
     timeMs: parseTimeMs(time),
     kind,
     isBrief,
+    conversationId,
+    runId,
     preview: compactLine(cleanAgentMessage(text), 120)
   };
 }
@@ -1166,10 +1185,16 @@ function readSwarmBundle(brainRoot, convId) {
   const swarmDir = resolveContainedPath(convDir, ".system_generated", "swarm");
   const swarmFile = resolveContainedPath(swarmDir, "swarm.json");
   const membersFile = resolveContainedPath(swarmDir, "members.json");
-  if (!fs.existsSync(swarmFile) && !fs.existsSync(membersFile)) return null;
-  const membersJson = readTransientJsonCached(membersFile);
-  const planJson = readTransientJsonCached(resolveContainedPath(swarmDir, "plan.json"));
+  const planJsonPath = resolveContainedPath(swarmDir, "plan.json");
   const boardPath = resolveContainedPath(swarmDir, "board.jsonl");
+  if (!fs.existsSync(swarmFile) && !fs.existsSync(membersFile) && !fs.existsSync(planJsonPath) && !fs.existsSync(boardPath)) {
+    return null;
+  }
+  const swarmJson = readTransientJsonCached(swarmFile);
+  const membersJson = readTransientJsonCached(membersFile);
+  const planJson = readTransientJsonCached(planJsonPath);
+  const planJsonStat = statOf(planJsonPath);
+  const planJsonMtimeMs = planJsonStat.size >= 0 ? planJsonStat.mtime : null;
   const allEntries = fs.existsSync(boardPath) ? scanFullBoardFile(boardPath) : [];
   const firstBriefByAgent = new Map();
   for (const entry of allEntries) {
@@ -1180,8 +1205,10 @@ function readSwarmBundle(brainRoot, convId) {
     }
   }
   return {
+    swarmJson,
     membersJson,
     planJson,
+    planJsonMtimeMs,
     allEntries,
     firstBriefByAgent,
     boardTail: allEntries.slice(-MAX_BOARD_TAIL).map(({ seq, agent, text, time, kind, isBrief, preview }) => ({
@@ -1464,73 +1491,157 @@ function mentionsCurrentRunMember(text, currentRunMemberNames) {
   return mentions.some((name) => currentRunMemberNames.has(name));
 }
 
-function computeSwarmIsolation(state, swarmBundle) {
+function computeSwarmIsolation(state, swarmBundle, workflowSettings, ctx = undefined) {
   const boardEntries = swarmBundle?.allEntries || [];
-  if (!state.resetBoundary) {
-    const runStartBoardSeq = computeRunStartBoardSeq(state, boardEntries);
-    return {
-      useBoundary: false,
-      oldMemberConvIds: new Set(),
-      oldSubagentConvIds: new Set(),
-      currentRunMemberNames: null,
-      swarmIsCurrentRun: null,
-      runStartBoardSeq,
-      visibleBoardEntries: boardEntries,
-      visibleFirstBriefByAgent: swarmBundle?.firstBriefByAgent || new Map()
-    };
+  const { codingPhase, resetBoundary } = state;
+  const codingBoundary = codingPhase.swarmBoundary;
+  const hasResetBoundary = resetBoundary !== null;
+  const hasCodingBoundary = codingBoundary !== null;
+  const useBoundary = hasResetBoundary || hasCodingBoundary;
+
+  const oldMemberConvIds = new Set(hasResetBoundary ? resetBoundary.memberConvIds : []);
+  const oldSubagentConvIds = new Set(hasResetBoundary ? resetBoundary.subagentConvIds : []);
+  const codingOldMemberConvIds = new Set(hasCodingBoundary ? codingBoundary.memberConvIds : []);
+  const codingOldMemberConvIdByName = hasCodingBoundary ? codingBoundary.memberConvIdByName : {};
+  const codingStartedMs = parseTimeMs(codingPhase.startedAt);
+
+  const resetBoardSeq = hasResetBoundary ? resetBoundary.boardSeq : 0;
+  const codingBoardSeq = hasCodingBoundary ? codingBoundary.boardSeq : 0;
+  const effectiveBoundaryBoardSeq = Math.max(resetBoardSeq, codingBoardSeq);
+
+  const effectiveCodingKind =
+    codingPhase.kind !== null
+      ? codingPhase.kind
+      : resolveEffectiveCodingRoute({ workflowSettings, ctx }).kind;
+  const isNativeSwarmStartupEligible =
+    state.activeStage === "swarm_coding" && isNativeSwarmCodingKind(effectiveCodingKind);
+
+  const workflowFirstBriefByAgent = new Map();
+  for (const entry of boardEntries) {
+    if (!entry.isBrief) continue;
+    if (hasResetBoundary && entry.seq <= resetBoardSeq) continue;
+    const m = entry.text.trim().match(/^@([a-z0-9_-]+)/i);
+    if (m && !workflowFirstBriefByAgent.has(m[1])) {
+      workflowFirstBriefByAgent.set(m[1], entry);
+    }
   }
-  const oldMemberConvIds = new Set(state.resetBoundary.memberConvIds || []);
-  const oldSubagentConvIds = new Set(state.resetBoundary.subagentConvIds || []);
-  const boundaryBoardSeq = Number.isInteger(state.resetBoundary.boardSeq)
-    ? state.resetBoundary.boardSeq
-    : 0;
-  const currentRunMemberNames = new Set();
-  if (swarmBundle?.membersJson?.members && typeof swarmBundle.membersJson.members === "object") {
-    for (const [name, member] of Object.entries(swarmBundle.membersJson.members)) {
-      if (!member || member.role === "coordinator") continue;
-      if (isSafeConversationId(member.conversation_id) && !oldMemberConvIds.has(member.conversation_id)) {
-        currentRunMemberNames.add(name);
+
+  let currentRunMemberNames = null;
+  let swarmIsCurrentRun = null;
+  let runStartBoardSeq;
+  let visibleBoardEntries;
+  let visibleFirstBriefByAgent;
+
+  if (!useBoundary) {
+    runStartBoardSeq = computeRunStartBoardSeq(state, boardEntries);
+    visibleBoardEntries = boardEntries;
+    visibleFirstBriefByAgent = swarmBundle?.firstBriefByAgent || new Map();
+  } else {
+    currentRunMemberNames = new Set();
+    if (swarmBundle?.membersJson?.members && typeof swarmBundle.membersJson.members === "object") {
+      for (const [name, member] of Object.entries(swarmBundle.membersJson.members)) {
+        if (!member || member.role === "coordinator") continue;
+        if (
+          isSafeConversationId(member.conversation_id) &&
+          !oldMemberConvIds.has(member.conversation_id) &&
+          !codingOldMemberConvIds.has(member.conversation_id)
+        ) {
+          currentRunMemberNames.add(name);
+        }
       }
     }
-  }
-  const swarmIsCurrentRun = currentRunMemberNames.size > 0;
-  if (!swarmIsCurrentRun) {
-    return {
-      useBoundary: true,
-      oldMemberConvIds,
-      oldSubagentConvIds,
-      currentRunMemberNames,
-      swarmIsCurrentRun: false,
-      runStartBoardSeq: Infinity,
-      visibleBoardEntries: [],
-      visibleFirstBriefByAgent: new Map()
-    };
-  }
-  const allowedEntries = boardEntries.filter(
-    (e) =>
-      e.seq > boundaryBoardSeq &&
-      (currentRunMemberNames.has(e.agent) ||
-        (e.agent === "coordinator" && mentionsCurrentRunMember(e.text, currentRunMemberNames)))
-  );
-  const firstCurrentRunBoardSeq = allowedEntries.length > 0 ? allowedEntries[0].seq : Infinity;
-  const visibleBoardEntries = allowedEntries.filter((e) => e.seq >= firstCurrentRunBoardSeq);
-  const visibleFirstBriefByAgent = new Map();
-  for (const entry of visibleBoardEntries) {
-    if (!entry.isBrief) continue;
-    const m = entry.text.trim().match(/^@([a-z0-9_-]+)/i);
-    if (m && !visibleFirstBriefByAgent.has(m[1])) {
-      visibleFirstBriefByAgent.set(m[1], entry);
+    swarmIsCurrentRun = currentRunMemberNames.size > 0;
+    if (!swarmIsCurrentRun) {
+      runStartBoardSeq = Infinity;
+      visibleBoardEntries = [];
+      visibleFirstBriefByAgent = new Map();
+    } else {
+      const allowedEntries = boardEntries.filter(
+        (e) =>
+          e.seq > effectiveBoundaryBoardSeq &&
+          (currentRunMemberNames.has(e.agent) ||
+            (e.agent === "coordinator" && mentionsCurrentRunMember(e.text, currentRunMemberNames)))
+      );
+      const firstCurrentRunBoardSeq = allowedEntries.length > 0 ? allowedEntries[0].seq : Infinity;
+      visibleBoardEntries = allowedEntries.filter((e) => e.seq >= firstCurrentRunBoardSeq);
+      visibleFirstBriefByAgent = new Map();
+      for (const entry of visibleBoardEntries) {
+        if (!entry.isBrief) continue;
+        const m = entry.text.trim().match(/^@([a-z0-9_-]+)/i);
+        if (m && !visibleFirstBriefByAgent.has(m[1])) {
+          visibleFirstBriefByAgent.set(m[1], entry);
+        }
+      }
+      runStartBoardSeq = firstCurrentRunBoardSeq;
     }
   }
+
+  let startupMilestones = [];
+  let hasStartupSignal = false;
+  if (isNativeSwarmStartupEligible) {
+    const archivedNames = new Set();
+    for (const [mName, mObj] of Object.entries(swarmBundle?.membersJson?.members || {})) {
+      if (!mObj || mObj.role === "coordinator") continue;
+      const cid = mObj.conversation_id;
+      const isOld = oldMemberConvIds.has(cid) || codingOldMemberConvIds.has(cid);
+      const isNew = isSafeConversationId(cid) && !isOld;
+      if (isOld && !isNew) archivedNames.add(mName.toLowerCase());
+    }
+    const isOnlyAddressingArchived = (text) => {
+      const mentions = extractBoardMentions(text);
+      if (mentions.length === 0 || mentions.includes("all")) return false;
+      return mentions.every((n) => archivedNames.has(n));
+    };
+    const startupEntries = boardEntries.filter((e) => {
+      if (useBoundary && e.seq <= effectiveBoundaryBoardSeq) return false;
+      if (e.agent !== "coordinator" || !e.text.trim()) return false;
+      if (isOnlyAddressingArchived(e.text)) return false;
+      if (codingStartedMs !== null) {
+        return e.timeMs !== null && e.timeMs >= codingStartedMs - 2000;
+      }
+      return e.isBrief && (useBoundary ? true : e.seq >= runStartBoardSeq);
+    });
+    startupMilestones = startupEntries.slice(-8).map((e) => ({
+      seq: e.seq,
+      agent: e.agent,
+      summary: e.preview,
+      time: e.time
+    }));
+    const planJsonMtimeMs = swarmBundle?.planJsonMtimeMs ?? null;
+    const planSignal =
+      codingStartedMs !== null && planJsonMtimeMs !== null && planJsonMtimeMs >= codingStartedMs - 2000;
+    hasStartupSignal = planSignal || startupMilestones.length > 0;
+  }
+
+  const swarmRunId =
+    codingPhase.codingRunId ||
+    swarmBundle?.swarmJson?.id ||
+    swarmBundle?.swarmJson?.swarm_id ||
+    (codingPhase.startedAt ? `coding:${codingPhase.startedAt}` : null) ||
+    state.runStartedAt ||
+    (Number.isFinite(runStartBoardSeq) ? `board:${runStartBoardSeq}` : "default");
+
   return {
-    useBoundary: true,
+    useBoundary,
+    useResetBoundary: hasResetBoundary,
+    hasCodingBoundary,
+    effectiveBoundaryBoardSeq,
+    effectiveCodingKind,
+    workflowFirstBriefByAgent,
     oldMemberConvIds,
     oldSubagentConvIds,
+    codingOldMemberConvIds,
+    codingOldMemberConvIdByName,
+    codingStartedMs,
     currentRunMemberNames,
-    swarmIsCurrentRun: true,
-    runStartBoardSeq: firstCurrentRunBoardSeq,
+    swarmIsCurrentRun,
+    runStartBoardSeq,
     visibleBoardEntries,
-    visibleFirstBriefByAgent
+    visibleFirstBriefByAgent,
+    swarmRunId,
+    isNativeSwarmStartupEligible,
+    hasStartupSignal,
+    startupMilestones
   };
 }
 
@@ -1836,13 +1947,13 @@ function collectConversationAgents(
   state,
   subagents,
   swarmBundle,
-  { reviewInsightsByKey = null, reviewPathByKey = null, validReviewRecs }
+  { reviewInsightsByKey = null, reviewPathByKey = null, validReviewRecs, workflowSettings, ctx = undefined }
 ) {
   const agents = [];
   const swarmConvIds = new Set();
   const matchedAuditKeys = new Set();
   const matchedAgentIdByAuditKey = new Map();
-  const isolation = computeSwarmIsolation(state, swarmBundle);
+  const isolation = computeSwarmIsolation(state, swarmBundle, workflowSettings, ctx);
   const { runStartBoardSeq, visibleBoardEntries, visibleFirstBriefByAgent } = isolation;
 
   const getReviewInsight = (correlatedReview) => {
@@ -1879,14 +1990,38 @@ function collectConversationAgents(
       const codexJob = codexJobId ? readCodexJob(jobsRoot, codexJobId) : null;
       const liveJob = codexJob && isAuditEntryLive(audit, jobsRoot) ? codexJob : null;
 
-      const boardBrief = visibleFirstBriefByAgent.get(name) || null;
+      const isAuxiliary = name === "monitor";
+      const isKilled = Boolean(member.killed) || String(member.phase || "").toUpperCase() === "KILLED";
+      const isCodingOldMember =
+        isolation.hasCodingBoundary && isolation.codingOldMemberConvIds.has(member.conversation_id);
+      const isPostCodingBoundaryMember = isolation.hasCodingBoundary && !isCodingOldMember;
+      const priorConvId = isolation.codingOldMemberConvIdByName[name] || null;
+      const isReusedRoleName = Boolean(priorConvId && priorConvId !== member.conversation_id);
+      const boardBrief = isPostCodingBoundaryMember
+        ? visibleFirstBriefByAgent.get(name) || null
+        : isAuxiliary
+          ? isolation.workflowFirstBriefByAgent.get(name) || null
+          : isolation.hasCodingBoundary
+            ? null
+            : (isolation.useResetBoundary ? visibleFirstBriefByAgent : swarmBundle.firstBriefByAgent).get(name) || null;
       let boardDoneEntry = null;
       for (let i = visibleBoardEntries.length - 1; i >= 0; i--) {
         const e = visibleBoardEntries[i];
-        if (e.seq >= runStartBoardSeq && e.agent === name && /\[done\]/i.test(e.text)) {
-          boardDoneEntry = e;
-          break;
+        if (e.seq < runStartBoardSeq) continue;
+        if (isolation.useBoundary && e.seq <= isolation.effectiveBoundaryBoardSeq) continue;
+        if (e.agent !== name || !/\[done\]/i.test(e.text)) continue;
+        if (boardBrief && e.seq <= boardBrief.seq) continue;
+        if (transcript.startedAtMs !== null && e.timeMs !== null && e.timeMs < transcript.startedAtMs - 2000) continue;
+        if (e.conversationId && e.conversationId !== member.conversation_id) continue;
+        if (e.runId && e.runId !== isolation.swarmRunId) continue;
+        if (isReusedRoleName) {
+          const explicitMatch =
+            (e.runId !== null && e.runId === isolation.swarmRunId) ||
+            (e.conversationId !== null && e.conversationId === member.conversation_id);
+          if (!explicitMatch) continue;
         }
+        boardDoneEntry = e;
+        break;
       }
       const { status, outcome } = resolveAgentState({
         kind: "swarm",
@@ -1900,9 +2035,7 @@ function collectConversationAgents(
         jobsRoot
       });
 
-      const isAuxiliary = name === "monitor";
-      const isKilled = Boolean(member.killed) || String(member.phase || "").toUpperCase() === "KILLED";
-      const belongsToCurrentRun = isolation.useBoundary
+      const belongsToWorkflowRun = isolation.useResetBoundary
         ? Boolean(audit || correlatedReview || !isolation.oldMemberConvIds.has(member.conversation_id))
         : checkBelongsToCurrentRun({
             state,
@@ -1913,6 +2046,14 @@ function collectConversationAgents(
             subagentBirthtimeMs: null,
             isKilled
           });
+      const creationMs = boardBrief?.timeMs ?? transcript.startedAtMs ?? null;
+      const belongsToCodingRound = isolation.hasCodingBoundary
+        ? !isCodingOldMember
+        : isolation.codingStartedMs !== null
+          ? creationMs !== null && creationMs >= isolation.codingStartedMs - 2000
+          : true;
+      const belongsToCurrentRun = belongsToWorkflowRun && (isAuxiliary || belongsToCodingRound);
+      const isCurrentSwarmWorker = belongsToWorkflowRun && !isAuxiliary && belongsToCodingRound;
       const group = resolveGroup({ belongsToCurrentRun, status, isAuxiliary });
       const { touchedFiles, touchedFileCount, _allTouchedPaths } = verifyTouchedFiles(
         transcript.mutatedPaths,
@@ -1980,6 +2121,7 @@ function collectConversationAgents(
         touchedFilesScope: transcript.statsScope,
         codexJobId,
         _belongsToCurrentRun: belongsToCurrentRun,
+        _isCurrentSwarmWorker: isCurrentSwarmWorker,
         _allTouchedPaths
       });
     }
@@ -2025,7 +2167,7 @@ function collectConversationAgents(
     });
     const subStateUpper = String(sub.state || "").toUpperCase();
     const isKilled = subStateUpper.includes("KILLED") || subStateUpper === "SUBAGENT_STATE_CLOSED";
-    const belongsToCurrentRun = isolation.useBoundary
+    const belongsToCurrentRun = isolation.useResetBoundary
       ? Boolean(audit || correlatedReview || !isolation.oldSubagentConvIds.has(sub.conversationId))
       : checkBelongsToCurrentRun({
           state,
@@ -2644,8 +2786,34 @@ function buildDigest(workflow, agentsWithInternals, reviews) {
   const planReviews = reviews.filter((r) => r.mode === "plan").sort((a, b) => a.round - b.round);
   const codeReviews = reviews.filter((r) => r.mode === "code").sort((a, b) => a.round - b.round);
 
+  const summarizeLatestReview = (sortedReviews) => {
+    const latest = sortedReviews.length > 0 ? sortedReviews[sortedReviews.length - 1] : null;
+    const sc = latest?.severityCounts ?? null;
+    const hasSc = sc !== null && typeof sc === "object";
+    const latestFindingsCount = hasSc
+      ? (Number(sc.CRITICAL) || 0) +
+        (Number(sc.HIGH) || 0) +
+        (Number(sc.MEDIUM) || 0) +
+        (Number(sc.LOW) || 0)
+      : latest
+        ? latest.findings.length
+        : 0;
+    const latestBlockingCount = hasSc
+      ? (Number(sc.CRITICAL) || 0) + (Number(sc.HIGH) || 0) + (Number(sc.MEDIUM) || 0)
+      : null;
+    return {
+      roundCount: sortedReviews.length,
+      latestSeverityCounts: hasSc ? sc : null,
+      latestFindingsCount,
+      latestBlockingCount,
+      latestVerdict: latest ? latest.verdict : null
+    };
+  };
+  const planLatest = summarizeLatestReview(planReviews);
+  const codeLatest = summarizeLatestReview(codeReviews);
+
   const swarmWorkers = agentsWithInternals.filter(
-    (a) => a.kind === "swarm" && a._belongsToCurrentRun && !a.isAuxiliary
+    (a) => a.kind === "swarm" && a._isCurrentSwarmWorker
   );
   const swarmTouchedMap = new Map();
   for (const w of swarmWorkers) {
@@ -2664,7 +2832,7 @@ function buildDigest(workflow, agentsWithInternals, reviews) {
       badge: workflow.planBadge,
       verdictTrail: planReviews.map((r) => r.verdict).filter(Boolean),
       totalFindings: planReviews.reduce((sum, r) => sum + r.findings.length, 0),
-      latestVerdict: planReviews.length > 0 ? planReviews[planReviews.length - 1].verdict : null,
+      ...planLatest,
       targetTab: planReviews.length > 0 ? "reviews" : "plan"
     },
     swarmSummary: {
@@ -2679,15 +2847,14 @@ function buildDigest(workflow, agentsWithInternals, reviews) {
     codeSummary: {
       badge: workflow.codeBadge,
       verdictTrail: codeReviews.map((r) => r.verdict).filter(Boolean),
-      latestFindingsCount: codeReviews.length > 0 ? codeReviews[codeReviews.length - 1].findings.length : 0,
-      latestVerdict: codeReviews.length > 0 ? codeReviews[codeReviews.length - 1].verdict : null,
+      ...codeLatest,
       targetTab: "reviews"
     }
   };
 }
 
 function stripAgentInternals(agent) {
-  const { _workspaceUris, _belongsToCurrentRun, _allTouchedPaths, ...pub } = agent;
+  const { _workspaceUris, _belongsToCurrentRun, _isCurrentSwarmWorker, _allTouchedPaths, ...pub } = agent;
   return pub;
 }
 
@@ -2808,7 +2975,7 @@ function readPlanFromPath(planPath, shortPathLabel) {
   };
 }
 
-function readSnapshotFromScope(brainRoot, jobsRoot, scope, workflowSettings) {
+function readSnapshotFromScope(brainRoot, jobsRoot, scope, workflowSettings, ctx = undefined) {
   const { index, ranked, selectedId } = scope;
 
   if (!selectedId) {
@@ -2865,10 +3032,13 @@ function readSnapshotFromScope(brainRoot, jobsRoot, scope, workflowSettings) {
       validatedState,
       subagents,
       swarmBundle,
-      { reviewInsightsByKey, reviewPathByKey, validReviewRecs }
+      { reviewInsightsByKey, reviewPathByKey, validReviewRecs, workflowSettings, ctx }
     );
+  const currentSwarmWorkers = agentsWithInternals.filter((a) => a.kind === "swarm" && a._isCurrentSwarmWorker);
+  const currentSwarmConvIdSet = new Set(currentSwarmWorkers.map((w) => w.conversationId));
   const agents = agentsWithInternals.map((agent) => ({
     ...stripAgentInternals(agent),
+    swarmRunId: currentSwarmConvIdSet.has(agent.conversationId) ? isolation.swarmRunId : null,
     canOpenConversation: Boolean(agent.conversationId && canOpenLocalConversation(brainRoot, agent.conversationId))
   }));
 
@@ -2877,17 +3047,28 @@ function readSnapshotFromScope(brainRoot, jobsRoot, scope, workflowSettings) {
 
   let swarm = null;
   if (swarmBundle) {
-    const swarmIsCurrentRun = isolation.useBoundary
-      ? isolation.swarmIsCurrentRun
-      : agentsWithInternals.some((a) => a.kind === "swarm" && a._belongsToCurrentRun) ||
-        swarmBundle.allEntries.some((e) => e.isBrief && e.seq >= runStartBoardSeq);
-    if (!isolation.useBoundary || swarmIsCurrentRun) {
+    const isExternalCoding = isolation.effectiveCodingKind === "external_provider";
+    const isCurrentRun =
+      currentSwarmWorkers.length > 0 ||
+      isolation.hasStartupSignal ||
+      (isolation.useBoundary
+        ? Boolean(isolation.swarmIsCurrentRun)
+        : !isExternalCoding && agentsWithInternals.some((a) => a.kind === "swarm" && a._belongsToCurrentRun));
+    const shouldReturnSwarm = isolation.useBoundary
+      ? isCurrentRun
+      : !isExternalCoding || currentSwarmWorkers.length > 0;
+    if (shouldReturnSwarm) {
       const boardSource = isolation.useBoundary ? isolation.visibleBoardEntries : swarmBundle.allEntries;
       swarm = {
         title: swarmBundle.membersJson?.title || swarmBundle.planJson?.goal?.title || "Swarm",
         goalTitle: swarmBundle.planJson?.goal?.title || swarmBundle.membersJson?.title || "",
         goalLine: swarmBundle.planJson?.goal?.line || "",
-        isCurrentRun: Boolean(swarmIsCurrentRun),
+        isCurrentRun,
+        runId: isolation.swarmRunId,
+        isStarting: currentSwarmWorkers.length === 0 && isolation.hasStartupSignal,
+        memberConvIds: currentSwarmWorkers.map((w) => w.conversationId),
+        memberAgentIds: currentSwarmWorkers.map((w) => w.agentId),
+        startupMilestones: isolation.startupMilestones,
         milestones: boardSource
           .filter((e) => e.seq >= runStartBoardSeq && !e.isBrief && e.text.trim())
           .slice(-8)
@@ -3141,7 +3322,7 @@ export function buildConversationWorkflowSnapshot({
         ranked: [{ id: conversationId, mtimeMs }],
         selectedId: conversationId
       };
-      const snapshot = readSnapshotFromScope(resolvedBrainRoot, resolvedJobsRoot, singleScope, workflowSettings);
+      const snapshot = readSnapshotFromScope(resolvedBrainRoot, resolvedJobsRoot, singleScope, workflowSettings, resolvedCtx);
       const postPresence = inspectConversationWorkflowPresence(resolvedBrainRoot, conversationId);
       const postEtag = computeConversationFingerprint(
         resolvedBrainRoot,
@@ -3191,7 +3372,7 @@ export function buildWorkflowSnapshot({
       }
 
       const workflowSettings = readWorkflowSettings(resolvedCtx);
-      const snapshot = readSnapshotFromScope(resolvedBrainRoot, resolvedJobsRoot, preScope, workflowSettings);
+      const snapshot = readSnapshotFromScope(resolvedBrainRoot, resolvedJobsRoot, preScope, workflowSettings, resolvedCtx);
       const postScope = selectScope(resolvedBrainRoot, conversationId, focusId);
       const postEtag = computeScopeFingerprint(resolvedBrainRoot, resolvedJobsRoot, postScope, resolvedCtx);
       if (preEtag === postEtag) {
@@ -3257,11 +3438,13 @@ export function buildAgentDetail({
   jobsRoot,
   conversationId,
   agentId,
+  workflowSettingsPath,
   ctx = null
 }) {
   const resolvedCtx = resolveRuntimeContext({
     ...(ctx || {}),
-    ...(brainRoot ? { brainRoot } : {})
+    ...(brainRoot ? { brainRoot } : {}),
+    ...(workflowSettingsPath ? { workflowSettingsPath } : {})
   });
   const resolvedBrainRoot = resolvedCtx.brainRoot;
   const resolvedJobsRoot = jobsRoot ? path.resolve(jobsRoot) : path.join(resolvedCtx.storeDir, "jobs");
@@ -3290,13 +3473,19 @@ export function buildAgentDetail({
     state.reviews,
     fallbackDir
   );
+  const workflowSettings = readWorkflowSettings(resolvedCtx);
   const { agents } = collectConversationAgents(
     resolvedBrainRoot,
     resolvedJobsRoot,
     state,
     subagents,
     swarmBundle,
-    { reviewPathByKey, validReviewRecs: validReviews.map((v) => v.rec) }
+    {
+      reviewPathByKey,
+      validReviewRecs: validReviews.map((v) => v.rec),
+      workflowSettings,
+      ctx: resolvedCtx
+    }
   );
 
   const agent = agents.find((a) => a.agentId === agentId || (a.conversationId && a.conversationId === agentId));

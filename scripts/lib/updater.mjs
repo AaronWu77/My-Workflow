@@ -31,7 +31,7 @@ const MAX_TAG_PEEL_HOPS = 5;
 const SHA1_HEX_RE = /^[0-9a-f]{40}$/i;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const SEMVER_RE = /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 export const ALLOWED_DOWNLOAD_HOSTS = new Set([
   "github.com",
   "api.github.com",
@@ -56,7 +56,7 @@ export function parseSemverStrict(raw) {
   return {
     major: Number(m[1]),
     minor: Number(m[2]),
-    patch: Number(m[3]),
+    patch: m[3] !== undefined ? Number(m[3]) : 0,
     prerelease: m[4] ? m[4].split(".") : []
   };
 }

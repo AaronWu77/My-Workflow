@@ -107,7 +107,7 @@ Supported policies (4 selectable in UI): `converge_5` (default, 5轮智能收敛
    - Exact owned files/directories and files it must NOT touch;
    - Its Final Plan slice + **Trusted Upstream Invariants**;
    - **Anti-Defensive Coding Rules**: fail fast on broken internal invariants; validate only at real external/IO boundaries; no speculative `try/catch`, no redundant internal null/type checks, no dead fallback branches, no unrequested backwards-compatibility shims;
-   - Exact verification/test commands and `@coordinator [done] <changed files and check output>` reporting format.
+   - Exact verification/test commands and reporting format: when `codex-audit.mjs step --stage swarm_coding` returns `codingPhase.codingRunId`, instruct workers to report completion as `@coordinator [done] [run:<codingRunId>] <changed files and check output>` (otherwise `@coordinator [done] <changed files and check output>`).
 
 ---
 

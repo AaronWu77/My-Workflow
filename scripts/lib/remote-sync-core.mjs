@@ -35,7 +35,7 @@ const CONFIG_TMP_RE = /^\.config\.json\..+\.tmp$/;
 const TX_TMP_RE = /^\.\.my-workflow\.tx\.json\..+\.tmp$/;
 const LOCAL_TX_TMP_RE = /^\.\.my-workflow\.local\.tx\.json\..+\.tmp$/;
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-const SEMVER_PART_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/;
+const SEMVER_PART_RE = /^(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/;
 const EXCLUDED_BASENAMES = new Set([".gitignore", ".DS_Store", "Thumbs.db"]);
 const SYNC_LOCK_TIMEOUT_MS = 10000;
 const STAGED_TEST_TIMEOUT_MS = 120000;
@@ -1069,7 +1069,7 @@ function parseSemver(version) {
   const m = SEMVER_PART_RE.exec(version.trim());
   if (!m) return null;
   return {
-    tuple: [Number(m[1]), Number(m[2]), Number(m[3])],
+    tuple: [Number(m[1]), Number(m[2]), m[3] !== undefined ? Number(m[3]) : 0],
     prerelease: m[4] || null
   };
 }

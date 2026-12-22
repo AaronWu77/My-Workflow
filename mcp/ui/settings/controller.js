@@ -404,6 +404,7 @@ export function createSettingsController({
     syncing: false,
     loadError: null,
     saveError: null,
+    justSaved: false,
     savedSettings: null,
     draftSettings: null,
     swarmCatalog: null,
@@ -465,6 +466,7 @@ export function createSettingsController({
   let usageInFlight = false;
   let usagePollTimer = null;
   let usageNoticeTimer = null;
+  let justSavedTimer = null;
   let usagePollingSuspended = 0;
   let usageDetailEpoch = 0;
   let usageDetailSeq = 0;
@@ -479,10 +481,46 @@ export function createSettingsController({
     return Boolean(failedPatch || failedReset || !settingsEqual(state.draftSettings, state.savedSettings));
   }
 
+  const JUST_SAVED_MS = 1800;
+
+  function clearJustSaved() {
+    if (justSavedTimer !== null) {
+      clearTimer(justSavedTimer);
+      justSavedTimer = null;
+    }
+    state.justSaved = false;
+  }
+
+  function triggerJustSaved() {
+    clearJustSaved();
+    if (state.disposed || state.saving || state.runtimeSaving || state.saveError || isDirty()) {
+      return;
+    }
+    state.justSaved = true;
+    const handle = setTimer(() => {
+      justSavedTimer = null;
+      if (state.disposed || !state.justSaved) return;
+      state.justSaved = false;
+      onRender(state);
+    }, JUST_SAVED_MS);
+    handle?.unref?.();
+    justSavedTimer = handle;
+  }
+
   function getSaveStatus() {
-    if (state.saving || state.runtimeSaving) return { key: "saving", label: "保存中…" };
-    if (state.saveError || isDirty()) return { key: "unsaved", label: "未落盘" };
-    return { key: "saved", label: "已保存" };
+    if (state.disposed) {
+      return { key: "saved", label: "已保存", visible: false };
+    }
+    if (state.saving || state.runtimeSaving) {
+      return { key: "saving", label: "保存中…", visible: true };
+    }
+    if (state.saveError || isDirty()) {
+      return { key: "unsaved", label: state.saveError ? "保存失败" : "未落盘", visible: true };
+    }
+    if (state.justSaved) {
+      return { key: "saved", label: "已保存", visible: true };
+    }
+    return { key: "saved", label: "已保存", visible: false };
   }
 
   function clearUsagePollTimer() {
@@ -667,6 +705,7 @@ export function createSettingsController({
   }
 
   function handleSaveFailure(item, payload, message) {
+    clearJustSaved();
     if (item.isReset) {
       failedReset = true;
       failedPatch = null;
@@ -692,6 +731,7 @@ export function createSettingsController({
   }
 
   async function runSettingsBatch(item) {
+    clearJustSaved();
     state.saving = true;
     state.saveError = null;
     onRender(state);
@@ -704,7 +744,16 @@ export function createSettingsController({
         arguments: payload
       });
     } catch (err) {
+      if (state.disposed) {
+        for (const resolve of item.waiters) resolve(false);
+        return;
+      }
       handleSaveFailure(item, payload, err?.message || "保存失败");
+      return;
+    }
+
+    if (state.disposed) {
+      for (const resolve of item.waiters) resolve(false);
       return;
     }
 
@@ -732,6 +781,11 @@ export function createSettingsController({
     state.saving = false;
     if (!hasUnresolvedFailure) {
       state.saveError = null;
+    }
+    if (!state.disposed && !state.saving && !state.runtimeSaving && !state.saveError && !isDirty() && !hasMore) {
+      triggerJustSaved();
+    } else {
+      clearJustSaved();
     }
     onRender(state);
     for (const resolve of item.waiters) resolve(true);
@@ -791,6 +845,7 @@ export function createSettingsController({
   }
 
   function enqueuePatch(patch) {
+    clearJustSaved();
     mutationEpoch++;
     if (failedReset) {
       failedReset = false;
@@ -839,7 +894,7 @@ export function createSettingsController({
         state.syncing = false;
       }
       if (state.disposed || seq !== loadSeq || mutationEpoch !== epochAtStart) {
-        if (seq === loadSeq) onRender(state);
+        if (!state.disposed && seq === loadSeq) onRender(state);
         return false;
       }
       state.loadError = err?.message || "加载设置失败";
@@ -852,7 +907,7 @@ export function createSettingsController({
       state.syncing = false;
     }
     if (state.disposed || seq !== loadSeq || mutationEpoch !== epochAtStart) {
-      if (seq === loadSeq) onRender(state);
+      if (!state.disposed && seq === loadSeq) onRender(state);
       return false;
     }
 
@@ -1161,6 +1216,7 @@ export function createSettingsController({
     usagePollingSuspended += 1;
     clearUsagePollTimer();
     const seq = ++state.runtimeSaveSeq;
+    clearJustSaved();
     state.runtimeSaving = true;
     state.runtimeSaveError = null;
     onRender(state);
@@ -1232,6 +1288,9 @@ export function createSettingsController({
           };
         }
       }
+      if (!state.disposed && !state.saving && !state.runtimeSaving && !state.saveError && !isDirty() && !hasQueuedSettings()) {
+        triggerJustSaved();
+      }
       onRender(state);
       await loadSettings({ silent: true });
       return true;
@@ -1255,6 +1314,7 @@ export function createSettingsController({
           name: "workflow_app_save_provider",
           arguments: data
         });
+        if (state.disposed) return null;
         if (res?.isError) {
           throw new Error(res?.content?.[0]?.text || "保存线路失败");
         }
@@ -1271,7 +1331,7 @@ export function createSettingsController({
       } finally {
         state.providerBusy = false;
         usagePollingSuspended = Math.max(0, usagePollingSuspended - 1);
-        onRender(state);
+        if (!state.disposed) onRender(state);
         syncUsagePollingState();
       }
     });
@@ -1291,6 +1351,7 @@ export function createSettingsController({
           name: "workflow_app_delete_provider",
           arguments: { id }
         });
+        if (state.disposed) return null;
         if (res?.isError) {
           throw new Error(res?.content?.[0]?.text || "删除线路失败");
         }
@@ -1313,7 +1374,7 @@ export function createSettingsController({
       } finally {
         state.providerBusy = false;
         usagePollingSuspended = Math.max(0, usagePollingSuspended - 1);
-        onRender(state);
+        if (!state.disposed) onRender(state);
         syncUsagePollingState();
       }
     });
@@ -1333,6 +1394,7 @@ export function createSettingsController({
           name: "workflow_app_set_default_provider",
           arguments: { id }
         });
+        if (state.disposed) return null;
         if (res?.isError) {
           throw new Error(res?.content?.[0]?.text || "设置默认线路失败");
         }
@@ -1360,13 +1422,14 @@ export function createSettingsController({
         }
         return sc;
       } catch (err) {
+        if (state.disposed) return null;
         state.providerError = err?.message || "设置默认线路失败";
         onRender(state);
         return null;
       } finally {
         state.providerBusy = false;
         usagePollingSuspended = Math.max(0, usagePollingSuspended - 1);
-        onRender(state);
+        if (!state.disposed) onRender(state);
         syncUsagePollingState();
       }
     });
@@ -1505,6 +1568,7 @@ export function createSettingsController({
   function applyCustomSwarmModel(rawValue = state.customSwarmInput) {
     const trimmed = String(rawValue ?? "").trim();
     if (!trimmed) {
+      clearJustSaved();
       state.saveError = "请输入自定义模型 ID";
       onRender(state);
       return Promise.resolve(false);
@@ -1635,6 +1699,7 @@ export function createSettingsController({
             setModelEffort: { alias: modelAlias, effort: nextEffort }
           }
         });
+        if (state.disposed) return null;
         if (res?.isError) {
           throw new Error(res?.content?.[0]?.text || "设置默认思考强度失败");
         }
@@ -1653,13 +1718,14 @@ export function createSettingsController({
         }
         return sc;
       } catch (err) {
+        if (state.disposed) return null;
         state.providerError = err?.message || "设置默认思考强度失败";
         onRender(state);
         return null;
       } finally {
         state.providerBusy = false;
         usagePollingSuspended = Math.max(0, usagePollingSuspended - 1);
-        onRender(state);
+        if (!state.disposed) onRender(state);
         syncUsagePollingState();
       }
     });
@@ -1686,6 +1752,7 @@ export function createSettingsController({
   }
 
   function resetToDefaults() {
+    clearJustSaved();
     mutationEpoch++;
     failedPatch = null;
     failedReset = false;
@@ -1714,6 +1781,7 @@ export function createSettingsController({
 
   function retrySave() {
     if (failedReset) {
+      clearJustSaved();
       mutationEpoch++;
       failedReset = false;
       const prevFailedPatch = failedPatch;
@@ -1725,6 +1793,7 @@ export function createSettingsController({
       return pReset;
     }
     if (failedPatch) {
+      clearJustSaved();
       mutationEpoch++;
       const patch = failedPatch;
       failedPatch = null;
@@ -1733,6 +1802,7 @@ export function createSettingsController({
     if (isDirty()) {
       const patch = diffSettings(state.savedSettings, state.draftSettings);
       if (!patch) return Promise.resolve(true);
+      clearJustSaved();
       mutationEpoch++;
       return enqueueSettingsBatch({ isReset: false, patch });
     }
@@ -1741,6 +1811,7 @@ export function createSettingsController({
 
   function discardUnsaved() {
     if (!state.savedSettings) return;
+    clearJustSaved();
     mutationEpoch++;
     for (let i = workQueue.length - 1; i >= 0; i--) {
       if (workQueue[i].kind === "settings") {
@@ -2216,10 +2287,19 @@ export function createSettingsController({
 
   function dispose() {
     state.disposed = true;
+    clearJustSaved();
     clearUsagePollTimer();
     if (usageNoticeTimer !== null) {
       clearTimer(usageNoticeTimer);
       usageNoticeTimer = null;
+    }
+    for (let i = workQueue.length - 1; i >= 0; i--) {
+      const [removed] = workQueue.splice(i, 1);
+      if (removed.kind === "settings") {
+        for (const resolve of removed.waiters) resolve(false);
+      } else {
+        removed.resolve(null);
+      }
     }
     state.storageConfirmPending = null;
     state.updateConfirmArmed = false;

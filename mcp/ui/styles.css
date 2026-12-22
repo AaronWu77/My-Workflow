@@ -1,5 +1,5 @@
 /* ============================================================================
-   My Workflow v3.0.0 — Right Sidecar Live Panel (Oh My Tab-Inspired Design)
+   My Workflow v3.1.0 — Right Sidecar Live Panel (Oh My Tab-Inspired Design)
    100% Original MIT Implementation | Strict Dark/Light Palette & WCAG Contrast
    ============================================================================ */
 
@@ -30,6 +30,8 @@
   --omt-btn-primary: #1f2329;
   --omt-btn-primary-fg: #ffffff;
   --omt-shadow: 0 6px 20px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --omt-backdrop: blur(8px);
+  --omt-glass-inset: none;
   --omt-glint: rgba(104, 82, 158, 0.08);
   --omt-glass-sheen-a: rgba(165, 180, 252, 0.22);
   --omt-glass-sheen-b: rgba(216, 180, 254, 0.18);
@@ -97,6 +99,8 @@
   --omt-btn-primary: #1f2329;
   --omt-btn-primary-fg: #ffffff;
   --omt-shadow: 0 6px 20px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --omt-backdrop: blur(8px);
+  --omt-glass-inset: none;
   --omt-glint: rgba(104, 82, 158, 0.08);
   --omt-glass-sheen-a: rgba(165, 180, 252, 0.22);
   --omt-glass-sheen-b: rgba(216, 180, 254, 0.18);
@@ -244,6 +248,11 @@
   --omt-control-border: #767d8c;
 }
 
+[data-surface="liquid-glass"] {
+  --omt-backdrop: blur(16px) saturate(140%);
+  --omt-glass-inset: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
 [data-surface="liquid-glass"] body {
   background-image:
     radial-gradient(60% 40% at 15% 6%, var(--omt-glass-sheen-a), transparent 68%),
@@ -251,16 +260,70 @@
   background-attachment: fixed;
 }
 
-[data-surface="liquid-glass"] .omt-group,
-[data-surface="liquid-glass"] .omt-tile,
+[data-surface="liquid-glass"] .live-audit-banner,
 [data-surface="liquid-glass"] .tabbar,
 [data-surface="liquid-glass"] .icon-btn {
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), var(--omt-shadow);
+  backdrop-filter: var(--omt-backdrop);
+  -webkit-backdrop-filter: var(--omt-backdrop);
+  box-shadow: var(--omt-glass-inset), var(--omt-shadow);
 }
 
 @media (prefers-reduced-transparency: reduce) {
+  :root,
+  [data-theme="light"],
+  [data-theme="light"][data-palette="slate"] {
+    --omt-group: #f8f9fb;
+    --omt-group-alt: #f2f4f8;
+    --omt-tile: #ffffff;
+    --omt-backdrop: none;
+    --omt-glass-inset: none;
+  }
+
+  [data-theme="light"][data-palette="neutral"] {
+    --omt-group: #f4f4f5;
+    --omt-group-alt: #ededee;
+    --omt-tile: #ffffff;
+  }
+
+  [data-theme="light"][data-palette="sand"] {
+    --omt-group: #f5f2eb;
+    --omt-group-alt: #f0ece3;
+    --omt-tile: #fffefb;
+  }
+
+  [data-theme="light"][data-palette="mauve"] {
+    --omt-group: #f3f0f7;
+    --omt-group-alt: #eee9f4;
+    --omt-tile: #fffdff;
+  }
+
+  [data-theme="dark"],
+  [data-theme="dark"][data-palette="slate"] {
+    --omt-group: #181b23;
+    --omt-group-alt: #1b1e27;
+    --omt-tile: #14171e;
+    --omt-backdrop: none;
+    --omt-glass-inset: none;
+  }
+
+  [data-theme="dark"][data-palette="neutral"] {
+    --omt-group: #1d1d1f;
+    --omt-group-alt: #212124;
+    --omt-tile: #18181a;
+  }
+
+  [data-theme="dark"][data-palette="sand"] {
+    --omt-group: #1f1d1a;
+    --omt-group-alt: #23211d;
+    --omt-tile: #1a1916;
+  }
+
+  [data-theme="dark"][data-palette="mauve"] {
+    --omt-group: #1e1b24;
+    --omt-group-alt: #221e29;
+    --omt-tile: #19171e;
+  }
+
   [data-theme="light"][data-surface="liquid-glass"] {
     --omt-group: #f1f3f6;
     --omt-group-alt: #f4f2f7;
@@ -316,13 +379,22 @@
     background-image: none;
   }
 
-  [data-surface="liquid-glass"] .omt-group,
-  [data-surface="liquid-glass"] .omt-tile,
+  [data-surface="liquid-glass"] .live-audit-banner,
   [data-surface="liquid-glass"] .tabbar,
   [data-surface="liquid-glass"] .icon-btn {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     box-shadow: var(--omt-shadow);
+  }
+
+  .omt-group::before,
+  .panel::before,
+  .topbar-card::before,
+  .swarm-panel::before,
+  .agent-card::before,
+  .digest-tile::before {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 }
 
@@ -428,33 +500,50 @@ pre:focus-visible {
 
 /* ---------- Shared Oh My Tab Surfaces & Visual Primitives ---------- */
 
-.omt-group {
+.omt-group,
+.panel,
+.topbar-card,
+.swarm-panel {
   background: var(--omt-group);
   border: 1px solid var(--omt-hairline);
   border-radius: 16px;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  box-shadow: var(--omt-shadow);
+  backdrop-filter: var(--omt-backdrop);
+  -webkit-backdrop-filter: var(--omt-backdrop);
+  box-shadow: var(--omt-glass-inset), var(--omt-shadow);
 }
 
-.omt-tile {
+.omt-tile,
+.agent-card,
+.digest-tile {
   position: relative;
   overflow: hidden;
   background: var(--omt-tile);
   border: 1px solid var(--omt-hairline);
   border-radius: 14px;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  box-shadow: var(--omt-shadow);
+  backdrop-filter: var(--omt-backdrop);
+  -webkit-backdrop-filter: var(--omt-backdrop);
+  box-shadow: var(--omt-glass-inset), var(--omt-shadow);
 }
 
-.omt-tile > :not(.omt-pixel-tail):not(.omt-tile-glint) {
+.omt-tile:hover,
+.agent-card:hover,
+.digest-tile:hover {
+  border-color: var(--omt-hairline-hover);
+}
+
+.omt-tile-front,
+.omt-tile-content,
+.omt-tile-aside,
+.digest-tile-head,
+.digest-tile-sub,
+.agent-header-wrap,
+.agent-audit-footer,
+.agent-files-footer,
+.agent-drawer,
+.live-audit-head,
+.live-audit-row {
   position: relative;
   z-index: 1;
-}
-
-.omt-tile:hover {
-  border-color: var(--omt-hairline-hover);
 }
 
 .omt-tile-glint {
@@ -507,16 +596,43 @@ pre:focus-visible {
   height: auto;
 }
 
-/* ---------- Adaptive Topbar ---------- */
+/* ---------- Adaptive Topbar & Frosted Task Identity Card ---------- */
 
 .topbar {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 2px 2px 4px;
+  gap: 8px;
+  padding: 0;
 }
 
-.topbar-row1 {
+.topbar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px 10px;
+  min-width: 0;
+}
+
+.topbar-card-compact {
+  padding: 9px 12px;
+  gap: 6px;
+}
+
+.topbar-conv-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.42;
+  letter-spacing: -0.01em;
+  color: var(--omt-fg);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.topbar-meta-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -524,44 +640,52 @@ pre:focus-visible {
   min-width: 0;
 }
 
-.topbar-row2 {
+.topbar-meta-left {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
   min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
 }
 
-.brand {
+.topbar-meta-right {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-weight: 700;
-  font-size: 13px;
-  letter-spacing: -0.01em;
-  color: var(--omt-fg);
+  gap: 6px;
   flex-shrink: 0;
-  white-space: nowrap;
 }
 
-.topbar-conv-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--omt-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0 2px;
+.refresh-icon-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .refresh-icon-btn.is-spinning {
+    animation: omt-spin 0.9s linear infinite;
+  }
+}
+
+@keyframes omt-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .archive-select {
   flex: 0 1 auto;
-  max-width: 58%;
+  max-width: 190px;
   min-width: 0;
   min-block-size: 26px;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid var(--omt-control-border);
   background: var(--omt-btn-bg);
@@ -923,14 +1047,10 @@ pre:focus-visible {
 /* ---------- Grouped 6-Step Pipeline Card ---------- */
 
 .panel {
-  background: var(--omt-group);
-  border: 1px solid var(--omt-hairline);
-  border-radius: 16px;
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  box-shadow: var(--omt-shadow);
 }
 
 .pipeline-head {
@@ -1178,18 +1298,11 @@ pre:focus-visible {
   flex-direction: column;
   gap: 4px;
   padding: 9px 11px;
-  border-radius: 14px;
-  border: 1px solid var(--omt-hairline);
-  background: var(--omt-tile);
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
   min-width: 0;
-}
-
-.digest-tile:hover {
-  border-color: var(--omt-hairline-hover);
 }
 
 .digest-tile-head {
@@ -1203,6 +1316,13 @@ pre:focus-visible {
   font-size: 11.5px;
   font-weight: 700;
   color: var(--omt-fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.digest-tile-head .badge {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .digest-tile-sub {
@@ -1215,7 +1335,7 @@ pre:focus-visible {
 
 /* ---------- Container Query Breakpoints ---------- */
 
-@container (min-width: 440px) {
+@container (min-width: 620px) {
   .pipeline-track {
     grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 5px;
@@ -1373,14 +1493,10 @@ details > summary.disclosure-summary:hover {
 }
 
 .agent-card {
-  border: 1px solid var(--omt-hairline);
-  background: var(--omt-tile);
-  border-radius: 14px;
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  box-shadow: var(--omt-shadow);
 }
 
 .agent-card.outcome-closed {
@@ -1703,14 +1819,112 @@ details > summary.disclosure-summary:hover {
 /* ---------- Swarm Card ---------- */
 
 .swarm-panel {
-  border: 1px solid var(--omt-hairline);
-  background: var(--omt-group);
-  border-radius: 16px;
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 7px;
-  box-shadow: var(--omt-shadow);
+}
+
+.meta-chip.model-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--c-accent-soft);
+  color: var(--omt-led-on);
+  font-size: 10.5px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta-chip.model-pill.model-engine {
+  border: 1px solid var(--omt-hairline-hover);
+}
+
+.swarm-member-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.swarm-member-row,
+.swarm-startup-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  background: var(--omt-tile);
+  border: 1px solid var(--omt-hairline);
+  min-width: 0;
+}
+
+.swarm-startup-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+}
+
+.swarm-member-row1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.swarm-member-row1 > .badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.swarm-member-identity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.swarm-member-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--omt-fg);
+}
+
+.swarm-member-row2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.swarm-member-detail {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--omt-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-member-time {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--omt-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.board-raw-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
 }
 
 .swarm-goal {
@@ -2071,6 +2285,12 @@ details > summary.disclosure-summary:hover {
 /* ---------- Empty State Cards ---------- */
 
 .empty-state-card {
+  background: var(--omt-group);
+  border: 1px solid var(--omt-control-border);
+  border-radius: 16px;
+  backdrop-filter: var(--omt-backdrop);
+  -webkit-backdrop-filter: var(--omt-backdrop);
+  box-shadow: var(--omt-glass-inset), var(--omt-shadow);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2079,9 +2299,6 @@ details > summary.disclosure-summary:hover {
   gap: 8px;
   padding: 28px 18px;
   margin-top: 6px;
-  border-radius: 16px;
-  border: 1px dashed var(--omt-control-border);
-  background: var(--omt-group);
 }
 
 .empty-state-title {
@@ -2125,11 +2342,18 @@ details > summary.disclosure-summary:hover {
 
 @media (forced-colors: active) {
   .omt-group,
-  .omt-tile,
   .panel,
-  .digest-card,
-  .agent-card,
+  .topbar-card,
   .swarm-panel,
+  .agent-card,
+  .digest-tile {
+    background: Canvas;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+
+  .omt-tile,
+  .digest-card,
   .doc-card,
   .convergence-strip,
   .empty-state-card,

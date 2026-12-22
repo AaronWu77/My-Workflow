@@ -95,13 +95,39 @@ function normalizeFinalizedEntry(entry, fallbackRound) {
   return out;
 }
 
+export function isNativeSwarmCodingKind(kind) {
+  return kind === "inherit" || kind === "native_swarm";
+}
+
 function emptyCodingPhase() {
   return {
     kind: null,
     runStartedAt: null,
+    codingRunId: null,
+    startedAt: null,
+    swarmBoundary: null,
     routeIdentity: null,
     slices: {},
     updatedAt: null
+  };
+}
+
+function normalizeSwarmBoundary(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const memberConvIdByName = {};
+  if (raw.memberConvIdByName && typeof raw.memberConvIdByName === "object" && !Array.isArray(raw.memberConvIdByName)) {
+    for (const [name, convId] of Object.entries(raw.memberConvIdByName)) {
+      if (typeof convId === "string" && convId) {
+        memberConvIdByName[name] = convId;
+      }
+    }
+  }
+  return {
+    boardSeq: Number.isInteger(raw.boardSeq) && raw.boardSeq >= 0 ? raw.boardSeq : 0,
+    memberConvIds: Array.isArray(raw.memberConvIds)
+      ? raw.memberConvIds.filter((x) => typeof x === "string" && x)
+      : [],
+    memberConvIdByName
   };
 }
 
@@ -139,6 +165,9 @@ function normalizeCodingPhase(raw) {
   return {
     kind,
     runStartedAt: typeof raw.runStartedAt === "string" && raw.runStartedAt ? raw.runStartedAt : null,
+    codingRunId: typeof raw.codingRunId === "string" && raw.codingRunId ? raw.codingRunId : null,
+    startedAt: typeof raw.startedAt === "string" && raw.startedAt ? raw.startedAt : null,
+    swarmBoundary: normalizeSwarmBoundary(raw.swarmBoundary),
     routeIdentity,
     slices,
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null
@@ -1955,6 +1984,65 @@ export async function recordStep(
   });
 }
 
+export function captureSwarmBoundary(stateDir) {
+  const convRoot = path.dirname(path.resolve(stateDir));
+  const swarmDir = path.join(convRoot, ".system_generated", "swarm");
+  const membersPath = path.join(swarmDir, "members.json");
+  const memberConvIdsSet = new Set();
+  const memberConvIdByName = {};
+  const activeMemberNames = [];
+  const activeNonAuxWorkerNames = [];
+
+  if (fs.existsSync(membersPath)) {
+    const parsedMembers = JSON.parse(fs.readFileSync(membersPath, "utf8"));
+    const members =
+      parsedMembers?.members && typeof parsedMembers.members === "object"
+        ? parsedMembers.members
+        : {};
+    for (const [name, member] of Object.entries(members).sort(([a], [b]) => a.localeCompare(b))) {
+      if (!member || member.role === "coordinator") continue;
+      const isKilled = Boolean(member.killed) || String(member.phase || "").toUpperCase() === "KILLED";
+      if (!isKilled) {
+        activeMemberNames.push(name);
+        if (name !== "monitor") {
+          activeNonAuxWorkerNames.push(name);
+        }
+      }
+      if (typeof member.conversation_id === "string" && member.conversation_id) {
+        memberConvIdsSet.add(member.conversation_id);
+        memberConvIdByName[name] = member.conversation_id;
+      }
+    }
+  }
+
+  let boardSeq = 0;
+  const boardPath = path.join(swarmDir, "board.jsonl");
+  if (fs.existsSync(boardPath)) {
+    const rawBoard = fs.readFileSync(boardPath, "utf8");
+    let fallbackSeq = 0;
+    for (const line of rawBoard.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      fallbackSeq++;
+      try {
+        const rec = JSON.parse(trimmed);
+        const seq = Number.isInteger(rec.seq) ? rec.seq : fallbackSeq;
+        if (seq > boardSeq) boardSeq = seq;
+      } catch {
+        if (fallbackSeq > boardSeq) boardSeq = fallbackSeq;
+      }
+    }
+  }
+
+  return {
+    boardSeq,
+    memberConvIds: [...memberConvIdsSet].sort(),
+    memberConvIdByName,
+    activeMemberNames,
+    activeNonAuxWorkerNames
+  };
+}
+
 export async function initCodingPhase(
   stateDir,
   { kind, routeIdentity = null, slices = ["default"], note = "", workflowSettings = null, confirmDisagreements = false }
@@ -1970,6 +2058,16 @@ export async function initCodingPhase(
     }
     assertPhaseCanFinalize(s, "plan", "swarm_coding", settings.reviewPolicies.plan, now, { confirmDisagreements });
 
+    const boundary = captureSwarmBoundary(stateDir);
+    if (isNativeSwarmCodingKind(kind) && boundary.activeNonAuxWorkerNames.length > 0) {
+      const err = new Error(
+        `ORDER_ERROR: Cannot start native Swarm coding while previous-round workers are still active (${boundary.activeNonAuxWorkerNames.join(", ")}). Kill them before starting a new coding round.`
+      );
+      err.code = "ORDER_ERROR";
+      err.exitCode = 1;
+      throw err;
+    }
+
     const sliceMap = {};
     for (const id of sliceIds) {
       sliceMap[id] = { status: "pending", jobId: null, updatedAt: now };
@@ -1977,6 +2075,13 @@ export async function initCodingPhase(
     s.codingPhase = {
       kind,
       runStartedAt: s.runStartedAt,
+      codingRunId: crypto.randomUUID(),
+      startedAt: now,
+      swarmBoundary: {
+        boardSeq: boundary.boardSeq,
+        memberConvIds: boundary.memberConvIds,
+        memberConvIdByName: boundary.memberConvIdByName
+      },
       routeIdentity: routeIdentity ? structuredClone(routeIdentity) : null,
       slices: sliceMap,
       updatedAt: now
@@ -2132,52 +2237,17 @@ export async function resetWorkflowState(
       throw err;
     }
 
-    // Refuse reset until all previous-round Swarm members are permanently killed.
+    // Refuse reset until all previous-round Swarm members (including monitor) are permanently killed.
     const convRoot = path.dirname(path.resolve(stateDir));
     const sysGenDir = path.join(convRoot, ".system_generated");
-    const swarmDir = path.join(sysGenDir, "swarm");
-    const membersPath = path.join(swarmDir, "members.json");
-    const memberConvIdsSet = new Set();
-    if (fs.existsSync(membersPath)) {
-      const parsedMembers = JSON.parse(fs.readFileSync(membersPath, "utf8"));
-      const members =
-        parsedMembers?.members && typeof parsedMembers.members === "object"
-          ? parsedMembers.members
-          : {};
-      for (const [name, member] of Object.entries(members)) {
-        if (!member || member.role === "coordinator") continue;
-        const isKilled = Boolean(member.killed) || String(member.phase || "").toUpperCase() === "KILLED";
-        if (!isKilled) {
-          const err = new Error(
-            `CONCURRENT_ERROR: Cannot reset while Swarm member "${name}" is not killed. Kill all previous-round Swarm members before resetting.`
-          );
-          err.code = "CONCURRENT_ERROR";
-          err.exitCode = 1;
-          throw err;
-        }
-        if (typeof member.conversation_id === "string" && member.conversation_id) {
-          memberConvIdsSet.add(member.conversation_id);
-        }
-      }
-    }
-
-    let boardSeq = 0;
-    const boardPath = path.join(swarmDir, "board.jsonl");
-    if (fs.existsSync(boardPath)) {
-      const rawBoard = fs.readFileSync(boardPath, "utf8");
-      let fallbackSeq = 0;
-      for (const line of rawBoard.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        fallbackSeq++;
-        try {
-          const rec = JSON.parse(trimmed);
-          const seq = Number.isInteger(rec.seq) ? rec.seq : fallbackSeq;
-          if (seq > boardSeq) boardSeq = seq;
-        } catch {
-          if (fallbackSeq > boardSeq) boardSeq = fallbackSeq;
-        }
-      }
+    const swarmBoundary = captureSwarmBoundary(stateDir);
+    if (swarmBoundary.activeMemberNames.length > 0) {
+      const err = new Error(
+        `CONCURRENT_ERROR: Cannot reset while Swarm member "${swarmBoundary.activeMemberNames[0]}" is not killed. Kill all previous-round Swarm members before resetting.`
+      );
+      err.code = "CONCURRENT_ERROR";
+      err.exitCode = 1;
+      throw err;
     }
 
     const subagentConvIdsSet = new Set();
@@ -2197,8 +2267,8 @@ export async function resetWorkflowState(
     }
 
     const resetBoundary = {
-      boardSeq,
-      memberConvIds: [...memberConvIdsSet].sort(),
+      boardSeq: swarmBoundary.boardSeq,
+      memberConvIds: swarmBoundary.memberConvIds,
       subagentConvIds: [...subagentConvIdsSet].sort()
     };
 

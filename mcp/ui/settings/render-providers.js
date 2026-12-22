@@ -271,9 +271,9 @@ export function createProvidersRenderer({
     const presets = st.providerPresets || DEFAULT_PROVIDER_PRESETS;
     const snapshotProviders = st.usageSnapshot?.providers || [];
 
-    const privacyNotice = el("div", {
+    const privacyNotice = el("p", {
       className: "privacy-notice",
-      textContent: "第三方 API 线路会按只读上下文向对应服务发送代码片段/Diff 进行审查，本地密钥仅存 0600 凭据库。"
+      textContent: "第三方 API 线路仅发送只读代码片段/Diff，密钥仅存本地 0600 凭据库。"
     });
 
     const presetCard = el(
@@ -358,10 +358,11 @@ export function createProvidersRenderer({
         const eng = engineBadgeMeta(merged);
         const testRes = st.providerTestResults[merged.id];
         const keyText = isOAuth
-          ? "ChatGPT OAuth 登录"
+          ? "OAuth 登录"
           : merged.keyConfigured
-            ? `已配置密钥 (${merged.maskedKey || "••••"})`
-            : "密钥状态: 已受保护 / 未在目录暴露（点击编辑可配置）";
+            ? `Key ${merged.maskedKey || "••••"}`
+            : "未暴露 Key（点击编辑配置）";
+        const metaLine = [merged.baseUrl, keyText].filter(Boolean).join(" · ");
 
         const tone = resolvePixelToneForVendor(`${merged.id || ""} ${merged.label || ""} ${merged.baseUrl || ""}`);
         const cardSeed = Array.from(String(merged.id || "p")).reduce((acc, ch) => acc + ch.charCodeAt(0), 11);
@@ -386,8 +387,7 @@ export function createProvidersRenderer({
           el(
             "div",
             { className: "provider-card-meta omt-tile-front" },
-            merged.baseUrl ? el("div", { textContent: `端点: ${merged.baseUrl}` }) : null,
-            el("div", { textContent: keyText }),
+            el("div", { className: "provider-card-subline", title: metaLine, textContent: metaLine }),
             el("div", { textContent: `模型 (${merged.models?.length || 0})` }),
             renderCompactModelLines(merged, st)
           ),
@@ -448,11 +448,11 @@ export function createProvidersRenderer({
     return el(
       "div",
       { className: "cc-panel-body" },
-      privacyNotice,
       providerErrorBanner,
       renderStandaloneRuntimeCard(st),
       presetCard,
-      providerList
+      providerList,
+      privacyNotice
     );
   };
 }

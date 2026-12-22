@@ -21,6 +21,14 @@ import {
 const LEGACY_MORE_IDS = new Set(["pro", "flash", "flash_lite"]);
 const NATIVE_FLAT_GROUP_LABEL = "Antigravity 原生";
 
+const POLICY_CAP_LABELS = Object.freeze({
+  converge_5: "最多 5 轮",
+  converge_3: "最多 3 轮",
+  pass_early: "最多 2 轮",
+  strict_2: "最多 2 轮",
+  quick_1: "1 轮快速"
+});
+
 const EFFORT_SHORT_LABELS = Object.freeze({
   follow: "默认",
   low: "Low",
@@ -465,13 +473,16 @@ export function createOrchestrationRenderer({
                 effort: preview.effort
               })
             : "跟随默认";
-      const engineBadgeText = isCoding
+      const reviewPolicy = !isCoding ? st.draftSettings.reviewPolicies[stage] : null;
+      const roundCapLabel = reviewPolicy ? POLICY_CAP_LABELS[reviewPolicy] : null;
+      const baseEngineLabel = isCoding
         ? codingEngineLabel(preview.engine)
         : preview.engine === "native_http_chat"
           ? "HTTP Chat"
           : preview.engine === "codex_cli"
             ? "Codex CLI"
             : null;
+      const engineBadgeText = [roundCapLabel, baseEngineLabel].filter(Boolean).join(" · ") || null;
 
       const nodeTone = hasWarn
         ? "neutral"
@@ -510,7 +521,7 @@ export function createOrchestrationRenderer({
 
     return el(
       "nav",
-      { className: "topology-card omt-group", "aria-label": "谁负责哪一步" },
+      { className: "topology-card omt-group", "aria-label": "当前分工" },
       el(
         "div",
         { className: "topology-head" },
@@ -518,7 +529,7 @@ export function createOrchestrationRenderer({
           "span",
           { className: "topology-title omt-title-with-glyph" },
           buildDotGlyph(doc, "flow", "accent"),
-          el("span", { textContent: "谁负责哪一步" })
+          el("span", { textContent: "当前分工" })
         ),
         st.saving ? el("span", { className: "topology-saving-chip", textContent: "保存中…" }) : null
       ),
@@ -526,7 +537,7 @@ export function createOrchestrationRenderer({
     );
   }
 
-  function renderReviewStageCard(st, mode, stepBadge, title, desc, registerSliderHandle) {
+  function renderReviewStageCard(st, mode, stepBadge, title, registerSliderHandle) {
     const draft = st.draftSettings;
     const override = draft.codexOverrides[mode];
     const preview = st.resolvedPreview[mode];
@@ -587,43 +598,46 @@ export function createOrchestrationRenderer({
       (modelMissing ? `当前线路不支持模型 ${override.model}` : null) ||
       "当前线路或模型不可用";
 
-    const routeBar = el(
-      "div",
-      {
-        className: `stage-route-bar ${hasWarning ? "has-warning" : ""}`.trim(),
-        "data-stage-preview": mode
-      },
-      el(
-        "div",
-        { className: "stage-route-row" },
-        el("span", { className: "stage-route-label", textContent: "当前生效" }),
-        el(
+    const routeBar = hasWarning
+      ? el(
           "div",
-          { className: "preview-badges" },
-          preview.providerLabel || preview.providerId
-            ? el("span", {
-                className: "badge accent",
-                textContent: preview.providerLabel || preview.providerId
-              })
-            : null,
-          preview.model
-            ? el("span", {
-                className: "badge blue",
-                textContent: formatModelOptionLabel({ id: preview.model, alias: preview.modelAlias })
-              })
-            : null,
-          preview.effort ? el("span", { className: "badge", textContent: preview.effort }) : null,
-          preview.engine
-            ? el("span", {
-                className: preview.engine === "native_http_chat" ? "badge teal" : "badge",
-                textContent: preview.engine === "native_http_chat" ? "HTTP Chat" : "Codex CLI"
-              })
-            : null
+          {
+            className: "stage-route-bar has-warning",
+            role: "alert",
+            "data-stage-preview": mode
+          },
+          el(
+            "div",
+            { className: "stage-route-row" },
+            el("span", { className: "stage-route-label", textContent: "配置告警" }),
+            el(
+              "div",
+              { className: "preview-badges" },
+              preview.providerLabel || preview.providerId
+                ? el("span", {
+                    className: "badge accent",
+                    textContent: preview.providerLabel || preview.providerId
+                  })
+                : null,
+              preview.model
+                ? el("span", {
+                    className: "badge blue",
+                    textContent: formatModelOptionLabel({ id: preview.model, alias: preview.modelAlias })
+                  })
+                : null,
+              preview.effort ? el("span", { className: "badge", textContent: preview.effort }) : null,
+              preview.engine
+                ? el("span", {
+                    className: preview.engine === "native_http_chat" ? "badge teal" : "badge",
+                    textContent: preview.engine === "native_http_chat" ? "HTTP Chat" : "Codex CLI"
+                  })
+                : null
+            )
+          ),
+          preview.baseUrl ? el("div", { className: "preview-meta", textContent: `端点: ${preview.baseUrl}` }) : null,
+          el("div", { className: "stage-warning-box", textContent: warningText })
         )
-      ),
-      preview.baseUrl ? el("div", { className: "preview-meta", textContent: `端点: ${preview.baseUrl}` }) : null,
-      hasWarning ? el("div", { className: "stage-warning-box", textContent: warningText }) : null
-    );
+      : null;
 
     const policySelectId = `cc-policy-${mode}`;
     const pickerId = `cc-picker-${mode}`;
@@ -930,11 +944,20 @@ export function createOrchestrationRenderer({
           { className: "stage-title-group omt-tile-front" },
           el("span", { className: "badge accent", textContent: stepBadge }),
           el("span", { className: "section-title", textContent: title }),
-          statusBadge
+          statusBadge,
+          !hasWarning && preview.model
+            ? el("span", {
+                className: "badge blue",
+                textContent: formatModelOptionLabel({
+                  id: preview.model,
+                  alias: preview.modelAlias,
+                  effort: preview.effort
+                })
+              })
+            : null
         ),
         resetBtn ? el("div", { className: "omt-tile-front" }, resetBtn) : null
       ),
-      el("div", { className: "stage-subtitle", textContent: desc }),
       el(
         "div",
         { className: "field-group" },
@@ -974,7 +997,7 @@ export function createOrchestrationRenderer({
     const codingPreview = st.resolvedPreview.coding;
     const isExternalCoding = codingPreview.kind === "external_provider";
     const hasCodingWarning = Boolean(codingPreview.warning || codingPreview.ok === false);
-    const showCodingRouteBar = isExternalCoding || hasCodingWarning;
+    const showCodingRouteBar = hasCodingWarning;
 
     const topologyRail = renderTopologyRail(st);
 
@@ -983,7 +1006,6 @@ export function createOrchestrationRenderer({
       "plan",
       "Step 3",
       "计划审核",
-      "初版计划完成后，由外部审查模型核查方案可行性与边界条件",
       registerSliderHandle
     );
 
@@ -1020,13 +1042,14 @@ export function createOrchestrationRenderer({
       ? el(
           "div",
           {
-            className: `stage-route-bar ${hasCodingWarning ? "has-warning" : ""}`.trim(),
+            className: "stage-route-bar has-warning",
+            role: "alert",
             "data-stage-preview": "coding"
           },
           el(
             "div",
             { className: "stage-route-row" },
-            el("span", { className: "stage-route-label", textContent: "当前生效" }),
+            el("span", { className: "stage-route-label", textContent: "配置告警" }),
             el(
               "div",
               { className: "preview-badges" },
@@ -1340,14 +1363,20 @@ export function createOrchestrationRenderer({
           { className: "stage-title-group omt-tile-front" },
           el("span", { className: "badge teal", textContent: "Step 4" }),
           el("span", { className: "section-title", textContent: "Swarm 并行编码" }),
-          codingStatusBadge
+          codingStatusBadge,
+          !hasCodingWarning && isExternalCoding && codingPreview.model
+            ? el("span", {
+                className: "badge blue",
+                textContent: formatModelOptionLabel({
+                  id: codingPreview.model,
+                  alias: codingPreview.modelAlias,
+                  effort: codingPreview.effort
+                })
+              })
+            : null
         ),
         codingResetBtn ? el("div", { className: "omt-tile-front" }, codingResetBtn) : null
       ),
-      el("div", {
-        className: "stage-subtitle",
-        textContent: "计划确认后，按主模型或指定子模型档位并行派生编码 Worker"
-      }),
       el(
         "div",
         { className: "field-group" },
@@ -1362,7 +1391,6 @@ export function createOrchestrationRenderer({
       "code",
       "Step 5",
       "代码审核",
-      "并行编码完成后，对代码变更与测试结果进行多轮独立审查",
       registerSliderHandle
     );
 

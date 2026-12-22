@@ -142,13 +142,23 @@ export function resolvePixelToneForVendor(vendorKey) {
   return "neutral";
 }
 
+const BANNER_TONE_VARS = Object.freeze({
+  led: "var(--omt-led-on)",
+  accent: "var(--c-accent, var(--omt-led-on))",
+  muted: "var(--omt-muted)",
+  neutral: "var(--omt-muted)",
+  ok: "var(--c-ok, #34d399)",
+  warn: "var(--c-warn, #fbbf24)",
+  danger: "var(--c-err, #f87171)"
+});
+
 /**
  * Build an electronic dot-matrix LED SVG banner strictly via createElementNS.
  */
 export function buildDotMatrixBanner(
   doc,
   text,
-  { cols = 0, rows = 7, ariaLabel = text, className = "omt-dotmatrix" } = {}
+  { cols = 0, rows = 7, cell = 5, gap = 3, tone = "led", ariaLabel = text, className = "omt-dotmatrix" } = {}
 ) {
   const raw = String(text ?? "").toUpperCase();
   const safeRows = Math.max(5, Math.floor(Number(rows) || 7));
@@ -172,13 +182,15 @@ export function buildDotMatrixBanner(
   const requestedCols = Math.floor(Number(cols) || 0);
   const totalCols = requestedCols > contentCols ? requestedCols : contentCols;
   const offsetX = Math.floor((totalCols - contentCols) / 2);
-  // Exact same 5px dot / 8px pitch as buildDotMatrixCanvas — render ONLY lit glyph dots
+  // Default 5px dot / 8px pitch aligns with buildDotMatrixCanvas; render ONLY lit glyph dots
   // so the seamless background dot-matrix canvas itself provides all unlit dots with zero halo.
-  const cell = 5;
-  const gap = 3;
-  const step = cell + gap;
-  const svgW = totalCols * step - gap;
-  const svgH = safeRows * step - gap;
+  const safeCell = Number.isFinite(Number(cell)) && Number(cell) > 0 ? Number(cell) : 5;
+  const safeGap = Number.isFinite(Number(gap)) && Number(gap) >= 0 ? Number(gap) : 3;
+  const step = safeCell + safeGap;
+  const rx = safeCell === 5 ? "1.2" : Math.max(0.6, safeCell * 0.24).toFixed(1);
+  const fillColor = BANNER_TONE_VARS[tone] || BANNER_TONE_VARS.led;
+  const svgW = totalCols * step - safeGap;
+  const svgH = safeRows * step - safeGap;
 
   const rects = [];
   for (let r = 0; r < safeRows; r += 1) {
@@ -188,10 +200,10 @@ export function buildDotMatrixBanner(
         svgNode(doc, "rect", {
           x: c * step,
           y: r * step,
-          width: cell,
-          height: cell,
-          rx: "1.2",
-          fill: "var(--omt-led-on)",
+          width: safeCell,
+          height: safeCell,
+          rx,
+          fill: fillColor,
           class: "omt-led-dot is-lit"
         })
       );

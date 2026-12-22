@@ -2,6 +2,20 @@
 
 All notable changes to **My Workflow** are documented here.
 
+## [3.1] - 2026-12-22
+
+### Added
+
+- **Multi-Round Swarm Isolation & Tagged `[done]` Attribution (`scripts/lib/workflow-state.mjs`, `scripts/lib/telemetry.mjs`, `skills/my-workflow/SKILL.md`)**: Added shared `isNativeSwarmCodingKind` and `captureSwarmBoundary` helpers; `resetWorkflowState` continues blocking on any active member including `monitor`, while `initCodingPhase` rejects live non-auxiliary workers across `"inherit"` and `"native_swarm"` and records independent `codingRunId`, `startedAt`, and `swarmBoundary` while preserving `runStartedAt`. Added layered boundary isolation preventing stale pre-upgrade briefs from excluding reused role names, `runId` / `conversationId` parsing on `board.jsonl` with `[run:<codingRunId>]` stripping in `cleanAgentMessage`, positive/negative reused-role `[done]` validation, and native-only startup phase detection (`isStarting`, `startupMilestones`) keeping `visibleBoardEntries` member-filtered and never falsely activating on `"external_provider"`.
+- **Authoritative Review Finding Counts (`scripts/lib/telemetry.mjs`)**: Added `roundCount`, `latestSeverityCounts`, `latestFindingsCount` (sum of structured `CRITICAL + HIGH + MEDIUM + LOW`, unaffected by `MAX_VIEWER_BYTES` truncation, falling back to `findings.length` only when `severityCounts` is `null`), and `latestBlockingCount` to `planSummary` and `codeSummary` in `buildDigest`.
+- **Two-Digit Release Tag & Display Version Support (`v3.1`)**: Added 2-digit version display (`V3.1`) on the Control Center dot-matrix hero and 2-digit tag/semver parsing (`vX.Y` ↔ `X.Y.0`) across `updater.mjs`, `remote-sync-core.mjs`, and `.github/workflows/release.yml`.
+
+### Changed
+
+- **Control Center Hero & `save-pill` Lifecycle (`mcp/ui/visual-primitives.js`, `mcp/ui/settings*`)**: Removed the boxed dark `.settings-header` frame, visible `"My Workflow 总控中心"` heading, and `.version-pill` in favor of bare `MY WORKFLOW` + compact dot-matrix `V3.1` directly on the dot-matrix canvas (preserving `tablist` `aria-label`). Added persistent zero-shift floating `.save-pill` with smooth `justSaved` (`1800ms`) fade lifecycle, persistent dirty/error states, and disposal-safe async save batch settlement (`dispose()` clears timers, prevents post-dispose renders, and settles pending waiters). Simplified orchestration/provider/usage copy hierarchy and added review-round caps to the 2×2 「当前分工」 overview.
+- **Sidecar Information Architecture (`mcp/ui/app.js`, `mcp/ui/styles.css`)**: Added frosted Task Identity Card (`cleanTaskDisplayTitle`), renamed `"6 步工作流"` to `"工作流"` with localized `计划 R/N` / `代码 R/N` badges, removed the `Base <sha>` badge, switched summary tiles (`计划审核` / `并行编码` / `代码审核`) to plain-Chinese final-round `formatVerdictDigest` outputs (keeping full `verdictTrail` in `title`), renamed `"子代理与动态"` to `"成员与模型动态"`, joined `renderSwarmCard` member rows strictly by `memberConvIds` + `swarmRunId` with startup-phase coordinator lines, and promoted model capsules and short `HH:MM` timestamps on agent cards.
+- **Release bumped to `v3.1`** (`3.1.0` package SemVer across `package.json`, `package-lock.json`, `plugin.json`, `mcp/server.mjs`, `sidecars/workflow_panel/server-core.mjs`).
+
 ## [3.0.0] - 2026-12-22
 
 ### Added

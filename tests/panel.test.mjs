@@ -3591,10 +3591,10 @@ test("v2.0.0 canonical native families, model-capabilities, DSH efforts[], nulla
   fs.mkdirSync(brainRoot, { recursive: true });
 
   // Version bump across manifests
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8")).version, "3.0.0");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8")).version, "3.0.0");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).version, "3.0.0");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).packages[""].version, "3.0.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8")).version, "3.1.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8")).version, "3.1.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).version, "3.1.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).packages[""].version, "3.1.0");
 
   // Single canonical native families drive SWARM_PRESET_GROUPS / SWARM_PRESET_MODELS (7 groups: Helium, Hydrogen, Neon, Carbon, Opus 5.5, Sonnet 5.5, Orchestrator/fixed)
   assert.equal(SWARM_NATIVE_FAMILIES.length, 7);
@@ -3799,7 +3799,7 @@ test("v2.0.0 canonical native families, model-capabilities, DSH efforts[], nulla
   });
   await client.connect(transport);
   t.after(() => client.close());
-  assert.equal(client.getServerVersion()?.version, "3.0.0");
+  assert.equal(client.getServerVersion()?.version, "3.1.0");
 
   const toolList = await client.listTools();
   assert.equal(toolList.tools.length, 14);
@@ -4200,14 +4200,14 @@ test("v2.1.0 .gitattributes, severity rubric, UNINSPECTED_REVIEW 4-state commit 
   }
 });
 
-test("v3.0.0 manifests and lockfile versions are all 3.0.0", () => {
+test("v3.1.0 manifests and lockfile versions are all 3.1.0", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8"));
   const plugin = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8"));
   const lock = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8"));
-  assert.equal(pkg.version, "3.0.0");
-  assert.equal(plugin.version, "3.0.0");
-  assert.equal(lock.version, "3.0.0");
-  assert.equal(lock.packages?.[""]?.version, "3.0.0");
+  assert.equal(pkg.version, "3.1.0");
+  assert.equal(plugin.version, "3.1.0");
+  assert.equal(lock.version, "3.1.0");
+  assert.equal(lock.packages?.[""]?.version, "3.1.0");
 });
 
 test("v2.4.0 containment, missing-dir readState, legacy traversal block, junction alias rejection, and buildAgentDetail ctx-only", (t) => {
@@ -4609,14 +4609,14 @@ test("v2.4.0 sidecar server-core handlers and resolveSidecarAppDataDir (Windows 
     status: 200,
     headers: {
       "Cache-Control": "no-store",
-      "X-My-Workflow-Version": "3.0.0"
+      "X-My-Workflow-Version": "3.1.0"
     },
     body: {
       conversationId: null,
       hasWorkflow: false,
       reason: "no_conversation",
       appearance: DEFAULT_WORKFLOW_SETTINGS.appearance,
-      serverVersion: "3.0.0"
+      serverVersion: "3.1.0"
     }
   });
   assert.equal(handlers.handleSnapshot({ conversationId: "bad-id" }).status, 400);
@@ -6371,7 +6371,7 @@ test("v3.0.0 appearance settings, Sidecar ETag invalidation across all 4 snapsho
   const reset = await saveWorkflowSettings({ resetToDefaults: true }, ctx);
   assert.deepEqual(reset.appearance, { surfaceMaterial: "matte", backgroundEffect: "none", palette: "slate" });
 
-  // 3. 14-tool MCP handshake (version 3.0.0) & new app-only tools workflow_app_update / workflow_app_storage
+  // 3. 14-tool MCP handshake (version 3.1.0) & new app-only tools workflow_app_update / workflow_app_storage
   const client = new Client({ name: "v30-mcp-test", version: "1.0.0" });
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -6388,7 +6388,7 @@ test("v3.0.0 appearance settings, Sidecar ETag invalidation across all 4 snapsho
   });
   await client.connect(transport);
   t.after(() => client.close());
-  assert.equal(client.getServerVersion()?.version, "3.0.0");
+  assert.equal(client.getServerVersion()?.version, "3.1.0");
 
   const listed = await client.listTools();
   assert.equal(listed.tools.length, 14);
@@ -6433,4 +6433,664 @@ test("v3.0.0 appearance settings, Sidecar ETag invalidation across all 4 snapsho
   });
   assert.equal(Boolean(dryClean.isError), false);
   assert.equal(dryClean.structuredContent.dryRun, true);
+});
+
+// =============================================================================
+// v3.1.0 Multi-Round Swarm Isolation, Startup Matrix & Authoritative Digest
+// =============================================================================
+
+async function seedPassedPlanState(wfDir, { runId = "v31-plan-r1" } = {}) {
+  fs.mkdirSync(path.join(wfDir, "reviews"), { recursive: true });
+  await beginAudit(wfDir, {
+    mode: "plan",
+    round: 1,
+    runId,
+    policy: "converge_5",
+    route: { providerId: "chatgpt", model: "gpt-6.2-sol", engine: "codex_cli" }
+  });
+  const tmpRev = path.join(wfDir, "reviews", `.tmp-${runId}.md`);
+  fs.writeFileSync(tmpRev, "SEVERITY_SUMMARY: CRITICAL=0 HIGH=0 MEDIUM=0 LOW=0\nVERDICT: PASS\n", "utf8");
+  await finishAudit(wfDir, {
+    key: "plan:1",
+    runId,
+    mode: "plan",
+    round: 1,
+    exitCode: 0,
+    stagedReviewPath: tmpRev,
+    verdict: "PASS"
+  });
+}
+
+function writeTranscriptLines(brainRoot, convId, records) {
+  const p = path.join(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, records.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+  return p;
+}
+
+test("v3.1.0 consecutive initCodingPhase rounds guard live workers, preserve runStartedAt, isolate reused role names, and validate tagged [done]", async (t) => {
+  assert.equal(cleanAgentMessage("@coordinator [done] [run:abc-123] Clean summary").includes("[run:abc-123]"), false);
+  assert.match(cleanAgentMessage("@coordinator [done] [run:abc-123] Clean summary"), /Clean summary/);
+
+  for (const [idx, kind] of ["inherit", "native_swarm"].entries()) {
+    const root = makeTmpDir(t, `mw-v31-swarm-${kind}-`);
+    const codexHome = path.join(root, "codex");
+    const storeDir = path.join(root, "store");
+    const settingsPath = path.join(root, "data", "settings.json");
+    const brainRoot = path.join(root, "brain");
+    const jobsRoot = path.join(storeDir, "jobs");
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.mkdirSync(jobsRoot, { recursive: true });
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+    fs.mkdirSync(brainRoot, { recursive: true });
+    const ctx = { codexHome, storeDir, workflowSettingsPath: settingsPath, brainRoot };
+
+    const workerModel = kind === "inherit" ? "inherit" : "gemini-4-hydrogen-high";
+    const saved = await saveWorkflowSettings({ swarm: { workerModel, workerEffort: "follow" } }, ctx);
+
+    const convId = uuid(930 + idx * 10);
+    const convR1 = uuid(931 + idx * 10);
+    const convR2 = uuid(932 + idx * 10);
+    const convMonitor = uuid(933 + idx * 10);
+    const wfDir = path.join(brainRoot, convId, "workflow");
+    const swarmDir = path.join(brainRoot, convId, ".system_generated", "swarm");
+    fs.mkdirSync(swarmDir, { recursive: true });
+
+    await seedPassedPlanState(wfDir, { runId: `v31-${kind}-p1` });
+
+    // Round 1 starts cleanly with no prior workers
+    const r1 = await initCodingPhase(wfDir, { kind, slices: ["backend"], workflowSettings: saved });
+    assert.ok(r1.codingPhase.codingRunId);
+    assert.ok(r1.codingPhase.startedAt);
+    assert.ok(r1.codingPhase.runStartedAt);
+    const r1RunStartedAt = r1.codingPhase.runStartedAt;
+    const oldBriefIso = new Date(Date.parse(r1RunStartedAt) - 3600_000).toISOString();
+
+    // Seed live round-1 worker `backend-core` with an old pre-run brief (no resetBoundary)
+    fs.writeFileSync(
+      path.join(swarmDir, "members.json"),
+      JSON.stringify({
+        title: `Round 1 ${kind}`,
+        members: {
+          coordinator: { role: "coordinator", conversation_id: convId, killed: false },
+          "backend-core": { role: "worker", conversation_id: convR1, killed: false, phase: "WORKING" }
+        }
+      }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(swarmDir, "board.jsonl"),
+      JSON.stringify({ seq: 1, agent: "coordinator", text: "@backend-core pre-upgrade old brief", time: oldBriefIso, kind: "brief" }) + "\n",
+      "utf8"
+    );
+    writeTranscriptLines(brainRoot, convR1, [
+      { step_index: 0, type: "USER_INPUT", created_at: oldBriefIso, content: "old task" }
+    ]);
+
+    // Round 2 MUST reject with ORDER_ERROR while non-auxiliary worker is alive
+    await assert.rejects(
+      () => initCodingPhase(wfDir, { kind, slices: ["backend-r2"], workflowSettings: saved }),
+      (err) => err?.code === "ORDER_ERROR"
+    );
+
+    // Kill prior non-aux worker while leaving auxiliary monitor alive -> round 2 succeeds
+    fs.writeFileSync(
+      path.join(swarmDir, "members.json"),
+      JSON.stringify({
+        title: `Round 1 ${kind}`,
+        members: {
+          coordinator: { role: "coordinator", conversation_id: convId, killed: false },
+          "backend-core": { role: "worker", conversation_id: convR1, killed: true, phase: "KILLED" },
+          monitor: { role: "worker", conversation_id: convMonitor, killed: false, phase: "WAITING" }
+        }
+      }),
+      "utf8"
+    );
+    await new Promise((r) => setTimeout(r, 15));
+
+    const r2 = await initCodingPhase(wfDir, { kind, slices: ["backend-r2"], workflowSettings: saved });
+    assert.equal(r2.codingPhase.runStartedAt, r1RunStartedAt, `${kind}: runStartedAt must stay stable across coding rounds`);
+    assert.notEqual(r2.codingPhase.codingRunId, r1.codingPhase.codingRunId, `${kind}: codingRunId must rotate`);
+    assert.notEqual(r2.codingPhase.startedAt, r1.codingPhase.startedAt, `${kind}: startedAt must refresh`);
+    assert.equal(r2.codingPhase.swarmBoundary.boardSeq, 1);
+    assert.ok(r2.codingPhase.swarmBoundary.memberConvIds.includes(convR1));
+    assert.equal(r2.codingPhase.swarmBoundary.memberConvIdByName["backend-core"], convR1);
+    assert.equal(r2.resetBoundary, null);
+
+    // Upgraded state (no resetBoundary): reuse `backend-core` with convR2 after boundary
+    const r2TimeIso = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(swarmDir, "members.json"),
+      JSON.stringify({
+        title: `Round 2 ${kind}`,
+        members: {
+          coordinator: { role: "coordinator", conversation_id: convId, killed: false },
+          "backend-core": { role: "worker", conversation_id: convR2, killed: false, phase: "WAITING" }
+        }
+      }),
+      "utf8"
+    );
+    writeTranscriptLines(brainRoot, convR2, [
+      { step_index: 0, type: "USER_INPUT", created_at: r2TimeIso, content: "Round 2 task" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: r2TimeIso, content: "Still awaiting confirmation" }
+    ]);
+
+    // Negative path: late untagged bare [done] MUST NOT complete reused role convR2
+    const boardNegLines = [
+      JSON.stringify({ seq: 1, agent: "coordinator", text: "@backend-core pre-upgrade old brief", time: oldBriefIso, kind: "brief" }),
+      JSON.stringify({ seq: 2, agent: "coordinator", text: "@backend-core Round 2 brief", time: r2TimeIso, kind: "brief" }),
+      JSON.stringify({ seq: 3, agent: "backend-core", text: "@coordinator [done] late round 1 message", time: r2TimeIso })
+    ];
+    fs.writeFileSync(path.join(swarmDir, "board.jsonl"), boardNegLines.join("\n") + "\n", "utf8");
+
+    const snapNeg = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: convId, ctx });
+    assert.ok(snapNeg.swarm, `${kind}: swarm should be active for round 2`);
+    assert.equal(snapNeg.swarm.runId, r2.codingPhase.codingRunId);
+    assert.equal(snapNeg.swarm.isStarting, false);
+    assert.ok(snapNeg.swarm.memberConvIds.includes(convR2));
+    assert.equal(snapNeg.swarm.memberConvIds.includes(convR1), false);
+    const negAgent = snapNeg.agents.find((a) => a.conversationId === convR2);
+    assert.ok(negAgent, `${kind}: reused role convR2 must not be archived by old pre-run brief`);
+    assert.notEqual(negAgent.group, "archived");
+    assert.equal(negAgent.swarmRunId, snapNeg.swarm.runId);
+    assert.equal(negAgent.outcome, "waiting", `${kind}: untagged bare [done] must not mark reused role completed`);
+
+    // Positive path: tagged [done] [run:<codingRunId>] (no transcript reportedDone) DOES mark convR2 completed and strips tag
+    const boardPosLines = [
+      ...boardNegLines,
+      JSON.stringify({
+        seq: 4,
+        agent: "backend-core",
+        text: `@coordinator [done] [run:${r2.codingPhase.codingRunId}] Finished round 2 cleanly`,
+        time: new Date().toISOString()
+      })
+    ];
+    fs.writeFileSync(path.join(swarmDir, "board.jsonl"), boardPosLines.join("\n") + "\n", "utf8");
+
+    const snapPos = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: convId, ctx });
+    const posAgent = snapPos.agents.find((a) => a.conversationId === convR2);
+    assert.ok(posAgent);
+    assert.equal(posAgent.outcome, "completed", `${kind}: tagged [run:<codingRunId>] [done] must complete reused role`);
+    assert.equal(posAgent.status, "done");
+    assert.match(posAgent.resultSummary, /Finished round 2 cleanly/);
+    assert.equal(posAgent.resultSummary.includes("[run:"), false);
+    assert.equal(posAgent.resultSummary.includes(r2.codingPhase.codingRunId), false);
+  }
+});
+
+test("v3.1.0 startup phase matrix: inherit and native_swarm activate snap.swarm on startup signal, external_provider never does", async (t) => {
+  const root = makeTmpDir(t, "mw-v31-startup-");
+  const codexHome = path.join(root, "codex");
+  const storeDir = path.join(root, "store");
+  const settingsPath = path.join(root, "data", "settings.json");
+  const brainRoot = path.join(root, "brain");
+  const jobsRoot = path.join(storeDir, "jobs");
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(jobsRoot, { recursive: true });
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  fs.mkdirSync(brainRoot, { recursive: true });
+  fs.writeFileSync(
+    path.join(storeDir, "providers.json"),
+    JSON.stringify({
+      version: 2,
+      defaultProvider: "chatgpt",
+      providers: [
+        { id: "chatgpt", label: "ChatGPT", auth: "chatgpt_oauth" },
+        {
+          id: "ds",
+          label: "DeepSeek",
+          auth: "api_key",
+          baseUrl: "https://api.deepseek.com/v1",
+          wireApi: "chat",
+          models: [{ alias: "ds-deep", id: "deepseek-v4-pro", efforts: ["high"], effort: "high" }]
+        }
+      ]
+    }),
+    "utf8"
+  );
+  const ctx = { codexHome, storeDir, workflowSettingsPath: settingsPath, brainRoot };
+
+  const setupStartupConv = async (num, kind, workerModel) => {
+    const convId = uuid(num);
+    const wfDir = path.join(brainRoot, convId, "workflow");
+    const swarmDir = path.join(brainRoot, convId, ".system_generated", "swarm");
+    fs.mkdirSync(swarmDir, { recursive: true });
+    const saved = await saveWorkflowSettings({ swarm: { workerModel, workerEffort: "follow" } }, ctx);
+    await seedPassedPlanState(wfDir, { runId: `v31-start-${num}` });
+    await initCodingPhase(wfDir, {
+      kind,
+      routeIdentity:
+        kind === "external_provider"
+          ? { providerId: "ds", baseUrl: "https://api.deepseek.com/v1", wireApi: "chat", engine: "native_http_chat", model: "deepseek-v4-pro", modelAlias: "ds-deep", effort: "high" }
+          : null,
+      slices: ["s1"],
+      workflowSettings: saved
+    });
+    const nowIso = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(swarmDir, "members.json"),
+      JSON.stringify({
+        title: `Startup ${kind}`,
+        members: { coordinator: { role: "coordinator", conversation_id: convId, killed: false } }
+      }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(swarmDir, "plan.json"),
+      JSON.stringify({ goal: { title: `Goal ${kind}`, line: "Preparing workers" } }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(swarmDir, "board.jsonl"),
+      JSON.stringify({ seq: 1, agent: "coordinator", text: "Preparing swarm slice plan", time: nowIso }) + "\n",
+      "utf8"
+    );
+    return convId;
+  };
+
+  for (const [num, kind, workerModel] of [
+    [951, "inherit", "inherit"],
+    [952, "native_swarm", "gemini-4-hydrogen-high"]
+  ]) {
+    const convId = await setupStartupConv(num, kind, workerModel);
+    const snap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: convId, ctx });
+    assert.ok(snap.swarm, `${kind} in swarm_coding with startup signal must emit snap.swarm`);
+    assert.equal(snap.swarm.isStarting, true);
+    assert.deepEqual(snap.swarm.memberConvIds, []);
+    assert.ok(Array.isArray(snap.swarm.startupMilestones));
+    assert.ok(snap.swarm.startupMilestones.length >= 1, `${kind}: startupMilestones must carry coordinator startup message`);
+  }
+
+  const extConv = await setupStartupConv(953, "external_provider", "provider:ds/ds-deep");
+  const extSnap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: extConv, ctx });
+  assert.equal(extSnap.swarm, null, "external_provider must never activate snap.swarm even with recent plan.json and coordinator message");
+
+  // Legacy state (codingPhase.kind === null) checks resolveEffectiveCodingRoute({ workflowSettings }).kind
+  const legacyExtConv = uuid(954);
+  const legacyWf = path.join(brainRoot, legacyExtConv, "workflow");
+  const legacySwarm = path.join(brainRoot, legacyExtConv, ".system_generated", "swarm");
+  fs.mkdirSync(legacyWf, { recursive: true });
+  fs.mkdirSync(legacySwarm, { recursive: true });
+  const runStartIso = new Date(Date.now() - 10_000).toISOString();
+  fs.writeFileSync(path.join(legacyWf, "state.json"), JSON.stringify({ activeStage: "swarm_coding", runStartedAt: runStartIso }), "utf8");
+  fs.writeFileSync(path.join(legacySwarm, "members.json"), JSON.stringify({ title: "Legacy", members: { coordinator: { role: "coordinator", conversation_id: legacyExtConv, killed: false } } }), "utf8");
+  fs.writeFileSync(path.join(legacySwarm, "plan.json"), JSON.stringify({ goal: { title: "Legacy Goal", line: "External" } }), "utf8");
+  fs.writeFileSync(path.join(legacySwarm, "board.jsonl"), JSON.stringify({ seq: 1, agent: "coordinator", text: "@w1 legacy brief", time: new Date().toISOString(), kind: "brief" }) + "\n", "utf8");
+
+  await saveWorkflowSettings({ swarm: { workerModel: "provider:ds/ds-deep", workerEffort: "high" } }, ctx);
+  const legacyExtSnap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: legacyExtConv, ctx });
+  assert.equal(legacyExtSnap.swarm, null, "legacy kind===null state with external_provider route must keep swarm null");
+
+  await saveWorkflowSettings({ swarm: { workerModel: "inherit", workerEffort: "follow" } }, ctx);
+  const legacyInheritSnap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: legacyExtConv, ctx });
+  assert.ok(legacyInheritSnap.swarm, "legacy kind===null state with inherit route and brief must emit startup swarm");
+  assert.equal(legacyInheritSnap.swarm.isStarting, true);
+  assert.deepEqual(legacyInheritSnap.swarm.memberConvIds, []);
+});
+
+test("v3.1.0 buildDigest uses authoritative severityCounts when review body is truncated and falls back to findings.length when null", (t) => {
+  const root = makeTmpDir(t, "mw-v31-digest-");
+  const codexHome = path.join(root, "codex");
+  const storeDir = path.join(root, "store");
+  const settingsPath = path.join(root, "data", "settings.json");
+  const brainRoot = path.join(root, "brain");
+  const jobsRoot = path.join(storeDir, "jobs");
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(jobsRoot, { recursive: true });
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  const ctx = { codexHome, storeDir, workflowSettingsPath: settingsPath, brainRoot };
+
+  const convId = uuid(960);
+  const wfDir = path.join(brainRoot, convId, "workflow");
+  fs.mkdirSync(path.join(wfDir, "reviews"), { recursive: true });
+
+  const filler = "A".repeat(MAX_VIEWER_BYTES + 1024);
+  fs.writeFileSync(
+    path.join(wfDir, "reviews", "plan-round-1.md"),
+    `${filler}\n\n## Findings\n- **Late finding 1**: cut off by truncation\n- **Late finding 2**: cut off by truncation\n`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(wfDir, "reviews", "code-round-1.md"),
+    `${filler}\n\n## Findings\n- **Late code finding**: cut off by truncation\n`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(wfDir, "state.json"),
+    JSON.stringify({
+      activeStage: "code_codex_r1",
+      planRound: 1,
+      codeRound: 1,
+      reviews: [
+        {
+          key: "plan-round-1",
+          mode: "plan",
+          round: 1,
+          file: "reviews/plan-round-1.md",
+          verdict: "REVISE",
+          severityCounts: { CRITICAL: 1, HIGH: 2, MEDIUM: 1, LOW: 3 },
+          updatedAt: "2026-12-22T01:00:00.000Z"
+        },
+        {
+          key: "code-round-1",
+          mode: "code",
+          round: 1,
+          file: "reviews/code-round-1.md",
+          verdict: "REVISE",
+          severityCounts: { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 1 },
+          updatedAt: "2026-12-22T01:05:00.000Z"
+        }
+      ]
+    }),
+    "utf8"
+  );
+
+  const truncSnap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: convId, ctx });
+  const truncPlanRev = truncSnap.reviews.find((r) => r.mode === "plan");
+  assert.equal(truncPlanRev.truncated, true);
+  assert.equal(truncPlanRev.findings.length, 0);
+  assert.equal(truncSnap.digest.planSummary.roundCount, 1);
+  assert.deepEqual(truncSnap.digest.planSummary.latestSeverityCounts, { CRITICAL: 1, HIGH: 2, MEDIUM: 1, LOW: 3 });
+  assert.equal(truncSnap.digest.planSummary.latestFindingsCount, 7);
+  assert.equal(truncSnap.digest.planSummary.latestBlockingCount, 4);
+  assert.equal(truncSnap.digest.codeSummary.roundCount, 1);
+  assert.equal(truncSnap.digest.codeSummary.latestFindingsCount, 4);
+  assert.equal(truncSnap.digest.codeSummary.latestBlockingCount, 3);
+
+  // Legacy review record (severityCounts === null) falls back to parsed findings.length
+  fs.writeFileSync(
+    path.join(wfDir, "reviews", "plan-round-1.md"),
+    "## Findings\n- **First defect**: concrete issue\n- **Second nit**: minor note\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(wfDir, "state.json"),
+    JSON.stringify({
+      activeStage: "plan_codex_r1",
+      planRound: 1,
+      codeRound: 0,
+      reviews: [
+        {
+          key: "plan-round-1",
+          mode: "plan",
+          round: 1,
+          file: "reviews/plan-round-1.md",
+          verdict: "REVISE",
+          severityCounts: null,
+          updatedAt: "2026-12-22T01:00:00.000Z"
+        }
+      ]
+    }),
+    "utf8"
+  );
+  const legacySnap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: convId, ctx });
+  assert.equal(legacySnap.reviews[0].findings.length, 2);
+  assert.equal(legacySnap.digest.planSummary.latestSeverityCounts, null);
+  assert.equal(legacySnap.digest.planSummary.latestFindingsCount, 2);
+  assert.equal(legacySnap.digest.planSummary.latestBlockingCount, null);
+});
+
+test("v3.1.0 R1 regressions: board-only startup, legacy post-reset startup, monitor-only non-starting, and retained monitor brief", async (t) => {
+  const root = makeTmpDir(t, "mw-v31-r1-");
+  const codexHome = path.join(root, "codex");
+  const storeDir = path.join(root, "store");
+  const settingsPath = path.join(root, "data", "settings.json");
+  const brainRoot = path.join(root, "brain");
+  const jobsRoot = path.join(storeDir, "jobs");
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(jobsRoot, { recursive: true });
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  const ctx = { codexHome, storeDir, workflowSettingsPath: settingsPath, brainRoot };
+  const convId = uuid(970);
+  const wfDir = path.join(brainRoot, convId, "workflow");
+  const swarmDir = path.join(brainRoot, convId, ".system_generated", "swarm");
+  fs.mkdirSync(wfDir, { recursive: true });
+  fs.mkdirSync(swarmDir, { recursive: true });
+
+  // 1. Coordinator-only board.jsonl (no swarm.json, members.json, or plan.json) activates starting Swarm
+  const startedAt = "2026-12-22T10:00:00.000Z";
+  fs.writeFileSync(
+    path.join(swarmDir, "board.jsonl"),
+    JSON.stringify({
+      seq: 1,
+      agent: "coordinator",
+      text: "Starting native swarm slices",
+      time: "2026-12-22T10:00:01.000Z"
+    }) + "\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(wfDir, "state.json"),
+    JSON.stringify({
+      activeStage: "swarm_coding",
+      runStartedAt: "2026-12-22T09:50:00.000Z",
+      codingPhase: {
+        kind: "native_swarm",
+        runStartedAt: "2026-12-22T09:50:00.000Z",
+        codingRunId: "run-board-only",
+        startedAt,
+        swarmBoundary: { boardSeq: 0, memberConvIds: [], memberConvIdByName: {} },
+        slices: { s1: { status: "pending", jobId: null, updatedAt: startedAt } },
+        updatedAt: startedAt
+      }
+    }),
+    "utf8"
+  );
+  const boardOnlySnap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: convId, ctx });
+  assert.ok(boardOnlySnap.swarm, "board.jsonl-only startup must emit snap.swarm");
+  assert.equal(boardOnlySnap.swarm.isCurrentRun, true);
+  assert.equal(boardOnlySnap.swarm.isStarting, true);
+  assert.equal(boardOnlySnap.swarm.startupMilestones.length, 1);
+
+  // 2. Legacy state (codingPhase.kind === null) WITH resetBoundary detects post-boundary coordinator brief
+  const oldWorkerConv = uuid(241);
+  fs.writeFileSync(
+    path.join(swarmDir, "board.jsonl"),
+    [
+      JSON.stringify({ seq: 3, agent: "coordinator", text: "@old-w pre-reset brief", time: "2026-12-22T09:00:00.000Z", kind: "brief" }),
+      JSON.stringify({ seq: 4, agent: "coordinator", text: "@new-w post-reset brief", time: "2026-12-22T10:05:00.000Z", kind: "brief" })
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(wfDir, "state.json"),
+    JSON.stringify({
+      activeStage: "swarm_coding",
+      runStartedAt: "2026-12-22T10:04:00.000Z",
+      resetBoundary: { boardSeq: 3, memberConvIds: [oldWorkerConv], subagentConvIds: [] }
+    }),
+    "utf8"
+  );
+  const legacyResetSnap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: convId, ctx });
+  assert.ok(legacyResetSnap.swarm, "legacy post-reset brief must activate startup swarm");
+  assert.equal(legacyResetSnap.swarm.isCurrentRun, true);
+  assert.equal(legacyResetSnap.swarm.isStarting, true);
+  assert.equal(legacyResetSnap.swarm.startupMilestones.length, 1);
+  assert.equal(legacyResetSnap.swarm.startupMilestones[0].seq, 4);
+
+  // 3. Auxiliary monitor-only outside swarm_coding must NOT mark isStarting === true
+  const newMonitorConv = uuid(242);
+  fs.writeFileSync(
+    path.join(swarmDir, "members.json"),
+    JSON.stringify({
+      title: "Monitor Only",
+      members: {
+        coordinator: { role: "coordinator", conversation_id: convId, killed: false },
+        monitor: { role: "worker", conversation_id: newMonitorConv, killed: false, phase: "WORKING" }
+      }
+    }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(wfDir, "state.json"),
+    JSON.stringify({
+      activeStage: "plan_codex_r1",
+      runStartedAt: "2026-12-22T10:04:00.000Z",
+      resetBoundary: { boardSeq: 3, memberConvIds: [oldWorkerConv], subagentConvIds: [] }
+    }),
+    "utf8"
+  );
+  const monitorOnlySnap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: convId, ctx });
+  assert.ok(monitorOnlySnap.swarm);
+  assert.equal(monitorOnlySnap.swarm.isCurrentRun, true);
+  assert.equal(monitorOnlySnap.swarm.isStarting, false, "monitor-only outside swarm_coding must not set isStarting=true");
+
+  // 4. Retained existing monitor across coding rounds keeps its original brief (not falsely dropped when transcript has no startedAtMs)
+  const retainedMonConv = uuid(243);
+  const round2WorkerConv = uuid(244);
+  fs.writeFileSync(
+    path.join(swarmDir, "members.json"),
+    JSON.stringify({
+      title: "Round 2 Swarm",
+      members: {
+        coordinator: { role: "coordinator", conversation_id: convId, killed: false },
+        monitor: { role: "worker", conversation_id: retainedMonConv, killed: false, phase: "WORKING" },
+        "worker-b": { role: "worker", conversation_id: round2WorkerConv, killed: false, phase: "WORKING" }
+      }
+    }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(swarmDir, "board.jsonl"),
+    [
+      JSON.stringify({ seq: 1, agent: "coordinator", text: "@monitor watch workflow", time: "2026-12-22T10:05:00.000Z", kind: "brief" }),
+      JSON.stringify({ seq: 5, agent: "coordinator", text: "@worker-b implement slice", time: "2026-12-22T10:15:00.000Z", kind: "brief" })
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(wfDir, "state.json"),
+    JSON.stringify({
+      activeStage: "swarm_coding",
+      runStartedAt: "2026-12-22T10:04:00.000Z",
+      codingPhase: {
+        kind: "native_swarm",
+        runStartedAt: "2026-12-22T10:04:00.000Z",
+        codingRunId: "run-2",
+        startedAt: "2026-12-22T10:14:00.000Z",
+        swarmBoundary: { boardSeq: 4, memberConvIds: [retainedMonConv], memberConvIdByName: { monitor: retainedMonConv } },
+        slices: { s2: { status: "pending", jobId: null, updatedAt: "2026-12-22T10:14:00.000Z" } },
+        updatedAt: "2026-12-22T10:14:00.000Z"
+      }
+    }),
+    "utf8"
+  );
+  const retainedSnap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: convId, ctx });
+  const monAgent = retainedSnap.agents.find((a) => a.agentId === "monitor");
+  assert.ok(monAgent);
+  assert.equal(monAgent.group, "active", "retained monitor without transcript must keep its original workflow brief and stay active");
+  assert.match(monAgent.taskGoal, /watch workflow/);
+  assert.deepEqual(retainedSnap.swarm.memberConvIds, [round2WorkerConv]);
+
+  // 5. Retained monitor when BOTH resetBoundary AND codingPhase.swarmBoundary exist still recovers its post-reset brief & taskGoal
+  const preResetMonConv = uuid(245);
+  const postResetMonConv = uuid(246);
+  const round2WorkerConvB = uuid(247);
+  fs.writeFileSync(
+    path.join(swarmDir, "members.json"),
+    JSON.stringify({
+      title: "Reset + Coding Round 2 Swarm",
+      members: {
+        coordinator: { role: "coordinator", conversation_id: convId, killed: false },
+        monitor: { role: "worker", conversation_id: postResetMonConv, killed: false, phase: "WORKING" },
+        "worker-c": { role: "worker", conversation_id: round2WorkerConvB, killed: false, phase: "WORKING" }
+      }
+    }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(swarmDir, "board.jsonl"),
+    [
+      JSON.stringify({ seq: 2, agent: "coordinator", text: "@monitor pre-reset stale brief", time: "2026-12-22T09:00:00.000Z", kind: "brief" }),
+      JSON.stringify({ seq: 4, agent: "coordinator", text: "@monitor post-reset workflow monitor goal", time: "2026-12-22T10:06:00.000Z", kind: "brief" }),
+      JSON.stringify({ seq: 8, agent: "coordinator", text: "@worker-c round-2 slice task", time: "2026-12-22T10:20:00.000Z", kind: "brief" })
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(wfDir, "state.json"),
+    JSON.stringify({
+      activeStage: "swarm_coding",
+      runStartedAt: "2026-12-22T10:04:00.000Z",
+      resetBoundary: { boardSeq: 3, memberConvIds: [preResetMonConv], subagentConvIds: [] },
+      codingPhase: {
+        kind: "native_swarm",
+        runStartedAt: "2026-12-22T10:04:00.000Z",
+        codingRunId: "run-3",
+        startedAt: "2026-12-22T10:19:00.000Z",
+        swarmBoundary: { boardSeq: 6, memberConvIds: [postResetMonConv], memberConvIdByName: { monitor: postResetMonConv } },
+        slices: { s3: { status: "pending", jobId: null, updatedAt: "2026-12-22T10:19:00.000Z" } },
+        updatedAt: "2026-12-22T10:19:00.000Z"
+      }
+    }),
+    "utf8"
+  );
+  const bothBoundariesSnap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: convId, ctx });
+  const retainedMonB = bothBoundariesSnap.agents.find((a) => a.agentId === "monitor");
+  assert.ok(retainedMonB);
+  assert.equal(retainedMonB.group, "active");
+  assert.match(retainedMonB.taskGoal, /post-reset workflow monitor goal/);
+  assert.equal(retainedMonB.taskGoal.includes("pre-reset stale brief"), false);
+  assert.deepEqual(bothBoundariesSnap.swarm.memberConvIds, [round2WorkerConvB]);
+
+  // 6. Reused worker name across R1 -> R2 -> R3 after reset must NOT inherit R1's brief over R2's own transcript task
+  const r2ReusedConv = uuid(248);
+  const r3WorkerConv = uuid(249);
+  const r2LogDir = path.join(brainRoot, r2ReusedConv, ".system_generated", "logs");
+  fs.mkdirSync(r2LogDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(r2LogDir, "transcript.jsonl"),
+    JSON.stringify({
+      step_index: 0,
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: "2026-12-22T10:15:00.000Z",
+      content: "Round 2 real transcript task for worker-x"
+    }) + "\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(swarmDir, "members.json"),
+    JSON.stringify({
+      title: "Round 3 Swarm",
+      members: {
+        coordinator: { role: "coordinator", conversation_id: convId, killed: false },
+        "worker-x": { role: "worker", conversation_id: r2ReusedConv, killed: true, phase: "KILLED" },
+        "worker-y": { role: "worker", conversation_id: r3WorkerConv, killed: false, phase: "WORKING" }
+      }
+    }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(swarmDir, "board.jsonl"),
+    [
+      JSON.stringify({ seq: 4, agent: "coordinator", text: "@worker-x Round 1 stale brief text", time: "2026-12-22T10:06:00.000Z", kind: "brief" }),
+      JSON.stringify({ seq: 7, agent: "coordinator", text: "@worker-x Round 2 brief text", time: "2026-12-22T10:15:00.000Z", kind: "brief" }),
+      JSON.stringify({ seq: 11, agent: "coordinator", text: "@worker-y Round 3 active task", time: "2026-12-22T10:25:00.000Z", kind: "brief" })
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(wfDir, "state.json"),
+    JSON.stringify({
+      activeStage: "swarm_coding",
+      runStartedAt: "2026-12-22T10:04:00.000Z",
+      resetBoundary: { boardSeq: 3, memberConvIds: [preResetMonConv], subagentConvIds: [] },
+      codingPhase: {
+        kind: "native_swarm",
+        runStartedAt: "2026-12-22T10:04:00.000Z",
+        codingRunId: "run-4",
+        startedAt: "2026-12-22T10:24:00.000Z",
+        swarmBoundary: { boardSeq: 9, memberConvIds: [r2ReusedConv], memberConvIdByName: { "worker-x": r2ReusedConv } },
+        slices: { s4: { status: "pending", jobId: null, updatedAt: "2026-12-22T10:24:00.000Z" } },
+        updatedAt: "2026-12-22T10:24:00.000Z"
+      }
+    }),
+    "utf8"
+  );
+  const r3Snap = buildWorkflowSnapshot({ brainRoot, jobsRoot, conversationId: convId, ctx });
+  const r2OldWorker = r3Snap.agents.find((a) => a.agentId === "worker-x");
+  assert.ok(r2OldWorker);
+  assert.equal(r2OldWorker.taskGoal.includes("Round 1 stale brief text"), false, "R2 worker must not inherit R1's brief");
+  assert.match(r2OldWorker.taskGoal, /Round 2 real transcript task for worker-x/);
 });

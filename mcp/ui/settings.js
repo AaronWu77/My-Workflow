@@ -42,13 +42,17 @@ import { createUsageRenderer } from "./settings/render-usage.js";
 import {
   applyAppearanceAttributes,
   bindTileGlintPointer,
-  buildDotGlyph,
   buildDotMatrixBanner,
   buildDotMatrixCanvas,
   buildTopoBackdrop
 } from "./visual-primitives.js";
 
+const CLIENT_VERSION = "3.1.0";
 const SVG_NS = "http://www.w3.org/2000/svg";
+
+function formatDisplayVersion(version) {
+  return String(version).replace(/^(\d+\.\d+)\.0$/, "$1");
+}
 
 function buildToolbarIcon(doc, kind) {
   const mk = (tag, attrs, ...kids) => {
@@ -440,6 +444,34 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
     }
   }
 
+  const savePillEl = el("span", {
+    className: "save-pill saved",
+    role: "status",
+    "aria-live": "polite",
+    hidden: true,
+    "aria-hidden": "true",
+    textContent: "已保存"
+  });
+  const savePillAnchor = el("div", { className: "save-pill-anchor" }, savePillEl);
+  const contentHost = el("div", { className: "cc-content-host" });
+  let hostMounted = false;
+
+  function updateSavePill(status) {
+    const nextClass = `save-pill ${status.key}${status.visible ? " is-visible" : ""}`;
+    if (savePillEl.className !== nextClass) {
+      savePillEl.className = nextClass;
+    }
+    if (savePillEl.textContent !== status.label) {
+      savePillEl.textContent = status.label;
+    }
+    savePillEl.hidden = !status.visible;
+    if (status.visible) {
+      savePillEl.removeAttribute?.("aria-hidden");
+    } else {
+      savePillEl.setAttribute?.("aria-hidden", "true");
+    }
+  }
+
   function syncRootChildren(nodes, incomingHandles) {
     if (openPopoverId && typeof rootEl.querySelector === "function") {
       const mountedPopover = rootEl.querySelector(`#${escapeCss(openPopoverId)}`);
@@ -456,7 +488,11 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
     disposeMountedSliderHandles();
     isSyncingDom = true;
     try {
-      rootEl.replaceChildren(...nodes);
+      if (!hostMounted) {
+        rootEl.replaceChildren(savePillAnchor, contentHost);
+        hostMounted = true;
+      }
+      contentHost.replaceChildren(...nodes);
     } finally {
       isSyncingDom = false;
     }
@@ -586,6 +622,7 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
       pendingReturnFocusKey = null;
     }
     const status = controller.getSaveStatus();
+    updateSavePill(status);
     const appearance = applyAppearanceAttributes(doc, st.draftSettings?.appearance);
     const showTopo = appearance.backgroundEffect === "topo-contour";
     const hasUpdateDot = Boolean(st.updateInfo?.updateAvailable);
@@ -595,27 +632,21 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
       { className: "settings-header omt-hero" },
       el(
         "div",
-        { className: "header-top" },
-        el(
-          "div",
-          { className: "header-title-row" },
-          buildDotGlyph(doc, "spark", "accent"),
-          el("span", { className: "header-title", textContent: "My Workflow 总控中心" }),
-          el("span", { className: "version-pill mono", textContent: "v3.0.0" })
-        ),
-        el("span", {
-          className: `save-pill ${status.key}`,
-          textContent: status.label
-        })
-      ),
-      el(
-        "div",
         { className: "omt-hero-banner" },
         buildDotMatrixBanner(doc, "MY WORKFLOW", {
           cols: 0,
           rows: 5,
           ariaLabel: "MY WORKFLOW",
           className: "omt-dotmatrix"
+        }),
+        buildDotMatrixBanner(doc, `V${formatDisplayVersion(CLIENT_VERSION)}`, {
+          cols: 0,
+          rows: 5,
+          cell: 3,
+          gap: 1,
+          tone: "accent",
+          ariaLabel: `版本 ${formatDisplayVersion(CLIENT_VERSION)}`,
+          className: "omt-dotmatrix-version"
         })
       )
     );
@@ -920,7 +951,7 @@ function mountSettings() {
   const rootEl = document.getElementById("app");
   if (!rootEl) return;
 
-  const app = new App({ name: "My Workflow 总控中心", version: "3.0.0" }, {});
+  const app = new App({ name: "My Workflow 总控中心", version: CLIENT_VERSION }, {});
   let renderFn = () => {};
   const controller = createSettingsController({ app, onRender: () => renderFn() });
   renderFn = createSettingsRenderer({ rootEl, controller, doc: document });
