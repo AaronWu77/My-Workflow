@@ -26,6 +26,7 @@ import {
   deleteProvider,
   ensureMigrated,
   fetchProviderModels,
+  readStateSnapshotSync,
   redactSecrets,
   safeJson,
   saveProvider,
@@ -35,16 +36,22 @@ import {
   testProviderConnection
 } from "../scripts/lib/providers.mjs";
 import {
+  APPEARANCE_BACKGROUNDS,
+  APPEARANCE_MATERIALS,
+  APPEARANCE_PALETTES,
   REVIEW_POLICIES,
   buildSettingsPayload,
   readWorkflowSettings,
   resolveRuntimeContext,
   saveWorkflowSettings
 } from "../scripts/lib/settings.mjs";
+import { resolvePluginTxPaths } from "../scripts/lib/remote-sync-core.mjs";
+import { cleanStorage, scanStorage } from "../scripts/lib/storage.mjs";
 import {
   inspectConversationWorkflowPresence,
   isSafeConversationId
 } from "../scripts/lib/telemetry.mjs";
+import { applyReleaseUpdate, checkForUpdate, recoverPendingUpdate } from "../scripts/lib/updater.mjs";
 import {
   buildDashboardSnapshot,
   computeSnapshotEtag,
@@ -53,9 +60,10 @@ import {
 import { buildWorkflowSummary, normalizeState } from "../scripts/lib/workflow-state.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const DEFAULT_SETTINGS_HTML_PATH = path.join(__dirname, "dist", "settings.html");
 export const SETTINGS_APP_URI = "ui://my-workflow/settings.html";
-export const SERVER_VERSION = "2.5.1";
+export const SERVER_VERSION = "3.0.0";
 
 const reviewPolicySchema = z.enum(REVIEW_POLICIES);
 const effortSchema = z.enum(["follow", "low", "medium", "high", "xhigh", "max"]);
@@ -67,6 +75,12 @@ const codexOverridePatchSchema = z.strictObject({
   provider: nonEmptySingleLineString.optional(),
   model: nonEmptySingleLineString.optional(),
   effort: effortSchema.optional()
+});
+
+const appearancePatchSchema = z.strictObject({
+  surfaceMaterial: z.enum(APPEARANCE_MATERIALS).optional(),
+  backgroundEffect: z.enum(APPEARANCE_BACKGROUNDS).optional(),
+  palette: z.enum(APPEARANCE_PALETTES).optional()
 });
 
 const saveSettingsInputSchema = z
@@ -89,16 +103,74 @@ const saveSettingsInputSchema = z
         plan: codexOverridePatchSchema.optional(),
         code: codexOverridePatchSchema.optional()
       })
-      .optional()
+      .optional(),
+    appearance: appearancePatchSchema.optional()
   })
   .refine(
     (val) =>
       !(
         val.resetToDefaults &&
-        (val.reviewPolicies !== undefined || val.swarm !== undefined || val.codexOverrides !== undefined)
+        (val.reviewPolicies !== undefined ||
+          val.swarm !== undefined ||
+          val.codexOverrides !== undefined ||
+          val.appearance !== undefined)
       ),
     { message: "resetToDefaults cannot be combined with partial patch fields." }
   );
+
+const updateInputSchema = z.strictObject({
+  action: z.enum(["check", "apply", "recover"]),
+  force: z.boolean().optional(),
+  targetVersion: z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/).optional()
+});
+
+const storagePolicySchema = z.strictObject({
+  keepLatestJobs: z.number().int().min(0).optional(),
+  jobsOlderThanDays: z.number().finite().min(0).optional(),
+  pruneAllArchives: z.boolean().optional(),
+  archivesOlderThanDays: z.number().finite().min(0).optional(),
+  clearCaches: z.boolean().optional()
+});
+
+const storageItemsSchema = z.strictObject({
+  jobIds: z.array(z.string().regex(/^[a-zA-Z0-9_-]+$/)).optional(),
+  archives: z
+    .array(
+      z.strictObject({
+        conversationId: z
+          .string()
+          .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+        archiveId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/)
+      })
+    )
+    .optional(),
+  clearCaches: z.boolean().optional()
+});
+
+const storageInputSchema = z
+  .strictObject({
+    action: z.enum(["scan", "clean"]),
+    dryRun: z.boolean().optional(),
+    policy: storagePolicySchema.optional(),
+    items: storageItemsSchema.optional()
+  })
+  .superRefine((val, zodCtx) => {
+    if (val.action === "clean") {
+      const hasPolicy = val.policy !== undefined;
+      const hasItems = val.items !== undefined;
+      if (hasPolicy === hasItems) {
+        zodCtx.addIssue({
+          code: "custom",
+          message: 'action="clean" requires exactly one of "policy" or "items".'
+        });
+      }
+    } else if (val.policy !== undefined || val.items !== undefined || val.dryRun !== undefined) {
+      zodCtx.addIssue({
+        code: "custom",
+        message: 'action="scan" does not accept "dryRun", "policy", or "items".'
+      });
+    }
+  });
 
 const saveProviderEffortSchema = z.strictObject({
   alias: z.string().min(1),
@@ -203,7 +275,10 @@ export function createWorkflowServer({
   settingsHtmlPath = process.env.MY_WORKFLOW_SETTINGS_HTML_PATH || DEFAULT_SETTINGS_HTML_PATH,
   workflowSettingsPath,
   storeDir,
-  codexHome
+  codexHome,
+  configDir,
+  updaterImpl = null,
+  storageImpl = null
 } = {}) {
   const ctx = resolveRuntimeContext({
     codexHome,
@@ -211,11 +286,36 @@ export function createWorkflowServer({
     workflowSettingsPath,
     brainRoot
   });
+  const resolvedConfigDir = configDir ? path.resolve(configDir) : path.resolve(PLUGIN_ROOT, "..", "..");
+  const updater = updaterImpl || { checkForUpdate, applyReleaseUpdate, recoverPendingUpdate };
+  const storage = storageImpl || { scanStorage, cleanStorage };
+
+  const pendingTxPath = resolvePluginTxPaths(resolvedConfigDir).txPath;
+  const hasPendingUpdateTx = () => fs.existsSync(pendingTxPath);
+  const hasOwnedProviderTx = () => {
+    const provTxPath = path.join(ctx.storeDir, "provider.tx.json");
+    if (!fs.existsSync(provTxPath)) return false;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(provTxPath, "utf8"));
+      return typeof parsed?.ownerTxId === "string" && parsed.ownerTxId.trim().length > 0;
+    } catch {
+      return false;
+    }
+  };
+  const hasBlockedUpdateState = () => hasPendingUpdateTx() || hasOwnedProviderTx();
 
   let migrationPromise = null;
   const ensureReady = async () => {
+    if (hasBlockedUpdateState()) {
+      throw Object.assign(
+        new Error(
+          "检测到中断的插件更新事务，请先在总控中心执行“恢复中断的更新事务”（或运行 node scripts/install.mjs update --recover）后再修改配置。"
+        ),
+        { code: "PENDING_UPDATE_TRANSACTION" }
+      );
+    }
     if (!migrationPromise) {
-      migrationPromise = ensureMigrated(ctx).catch((err) => {
+      migrationPromise = ensureMigrated(ctx, { configDir: resolvedConfigDir }).catch((err) => {
         migrationPromise = null;
         throw err;
       });
@@ -236,7 +336,7 @@ export function createWorkflowServer({
     }
   );
 
-  function registerAppTool(name, title, description, inputSchema, handler) {
+  function registerAppTool(name, title, description, inputSchema, handler, { skipEnsureReady = false } = {}) {
     server.registerTool(
       name,
       {
@@ -251,7 +351,9 @@ export function createWorkflowServer({
       },
       async (args) => {
         try {
-          await ensureReady();
+          if (!skipEnsureReady) {
+            await ensureReady();
+          }
           const structuredContent = await handler(args || {});
           const text = structuredContent?.unchanged ? "unchanged" : "ok";
           return {
@@ -311,7 +413,9 @@ export function createWorkflowServer({
       }
     },
     async (args) => {
-      await ensureReady();
+      if (!hasBlockedUpdateState()) {
+        await ensureReady();
+      }
       const explicitId = args?.conversationId;
       let focus;
       let bound = false;
@@ -356,7 +460,6 @@ export function createWorkflowServer({
       }
     },
     async (args) => {
-      await ensureReady();
       return {
         content: [{ type: "text", text: "My Workflow 总控中心已就绪。" }],
         structuredContent: {
@@ -381,8 +484,13 @@ export function createWorkflowServer({
       }
     },
     async () => {
-      await ensureReady();
-      const snapshot = await capturePublicStateSnapshot(ctx);
+      let snapshot;
+      if (hasBlockedUpdateState()) {
+        snapshot = readStateSnapshotSync(ctx);
+      } else {
+        await ensureReady();
+        snapshot = await capturePublicStateSnapshot(ctx);
+      }
       const payload = buildSettingsPayload({ ctx, snapshot });
       return {
         content: [{ type: "text", text: "ok" }],
@@ -593,6 +701,55 @@ export function createWorkflowServer({
         fileUris
       };
     }
+  );
+
+  // 13. App-only Tool: Check or apply GitHub Release updates (skip ensureReady so updater owns recovery ordering)
+  registerAppTool(
+    "workflow_app_update",
+    "Check or Apply Plugin Update",
+    "App-only GitHub Release update checker (remote-only TTL cache) and safe transactional updater.",
+    updateInputSchema,
+    async (args) => {
+      if (args.action === "check") {
+        return await updater.checkForUpdate({
+          ctx,
+          configDir: resolvedConfigDir,
+          force: Boolean(args.force)
+        });
+      }
+      if (args.action === "recover") {
+        return await updater.recoverPendingUpdate({
+          ctx,
+          configDir: resolvedConfigDir
+        });
+      }
+      return await updater.applyReleaseUpdate({
+        ctx,
+        configDir: resolvedConfigDir,
+        targetVersion: args.targetVersion ?? null
+      });
+    },
+    { skipEnsureReady: true }
+  );
+
+  // 14. App-only Tool: Scan or clean disposable plugin storage (skip ensureReady to stay read-only on scan/dry-run)
+  registerAppTool(
+    "workflow_app_storage",
+    "Scan or Clean Plugin Storage",
+    "App-only read-only storage scanner and lock-ordered cleanup manager for jobs, archives, and caches.",
+    storageInputSchema,
+    async (args) => {
+      if (args.action === "scan") {
+        return storage.scanStorage({ ctx });
+      }
+      return await storage.cleanStorage({
+        ctx,
+        dryRun: args.dryRun ?? true,
+        policy: args.policy,
+        items: args.items
+      });
+    },
+    { skipEnsureReady: true }
   );
 
   return server;

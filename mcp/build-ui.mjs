@@ -70,7 +70,8 @@ await bundlePage({
   cssFile: "settings.css",
   outPath: path.join(distDir, "settings.html"),
   title: "My Workflow 全局设置中心",
-  loadingText: "正在加载全局设置…"
+  loadingText: "正在加载全局设置…",
+  colorSchemeMeta: true
 });
 
 fs.rmSync(path.join(distDir, "panel.html"), { force: true });

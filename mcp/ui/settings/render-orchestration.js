@@ -1,5 +1,6 @@
 import { EXTERNAL_PROVIDER_PREFIX, POLICY_OPTIONS } from "./constants.js";
 import { resolveTargetNativeFamilyEffort } from "./controller.js";
+import { buildPixelMosaicTail, resolvePixelToneForVendor } from "../visual-primitives.js";
 import {
   codingEngineLabel,
   escapeCss,
@@ -431,15 +432,17 @@ export function createOrchestrationRenderer({
       { className: "topo-item" },
       el(
         "div",
-        { className: "topo-node topo-anchor vendor-gemini" },
+        { className: "topo-node topo-anchor vendor-gemini omt-tile" },
+        buildPixelMosaicTail(doc, "gemini", { seed: 7, cols: 10, rows: 6 }),
+        el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
         el(
           "div",
-          { className: "topo-node-head" },
+          { className: "topo-node-head omt-tile-front" },
           el("span", { className: "topo-stage", textContent: "Step 1–2 / 6" }),
           el("span", { className: "topo-dot", "aria-hidden": "true" })
         ),
-        el("span", { className: "topo-provider", textContent: "Gemini 主控" }),
-        el("span", { className: "topo-model", textContent: "澄清 · 定稿 · 终审" })
+        el("span", { className: "topo-provider omt-tile-front", textContent: "Gemini 主控" }),
+        el("span", { className: "topo-model omt-tile-front", textContent: "澄清 · 定稿 · 终审" })
       )
     );
 
@@ -470,6 +473,11 @@ export function createOrchestrationRenderer({
             ? "Codex CLI"
             : null;
 
+      const nodeTone = hasWarn
+        ? "neutral"
+        : resolvePixelToneForVendor(preview.providerId || preview.providerLabel || preview.model || (isCoding ? "gemini" : "openai"));
+      const nodeSeed = stage === "plan" ? 11 : stage === "coding" ? 23 : 37;
+
       return el(
         "li",
         { className: "topo-item" },
@@ -477,22 +485,24 @@ export function createOrchestrationRenderer({
           "button",
           {
             type: "button",
-            className: `topo-node ${themeCls}`,
+            className: `topo-node ${themeCls} omt-tile`,
             "data-topo-stage": stage,
             "data-focus-key": `topo:${stage}`,
             "aria-current": isFocused ? "step" : false,
             onclick: () => focusStageCard(stage)
           },
+          buildPixelMosaicTail(doc, nodeTone, { seed: nodeSeed, cols: 10, rows: 6 }),
+          el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
           el(
             "div",
-            { className: "topo-node-head" },
+            { className: "topo-node-head omt-tile-front" },
             el("span", { className: "topo-stage", textContent: title }),
             el("span", { className: "topo-dot", "aria-hidden": "true" })
           ),
-          el("span", { className: "topo-provider", textContent: providerText }),
-          el("span", { className: "topo-model", textContent: modelText }),
+          el("span", { className: "topo-provider omt-tile-front", textContent: providerText }),
+          el("span", { className: "topo-model omt-tile-front", textContent: modelText }),
           engineBadgeText
-            ? el("span", { className: "topo-engine-badge", textContent: engineBadgeText })
+            ? el("span", { className: "topo-engine-badge omt-tile-front", textContent: engineBadgeText })
             : null
         )
       );
@@ -500,7 +510,7 @@ export function createOrchestrationRenderer({
 
     return el(
       "nav",
-      { className: "topology-card", "aria-label": "工作流团队分工拓扑" },
+      { className: "topology-card omt-group", "aria-label": "工作流团队分工拓扑" },
       el(
         "div",
         { className: "topology-head" },
@@ -895,23 +905,29 @@ export function createOrchestrationRenderer({
       registerSliderHandle
     });
 
+    const stageTone = hasWarning
+      ? "neutral"
+      : resolvePixelToneForVendor(activeProvider?.id || preview.providerId || preview.model || "openai");
+
     return el(
       "div",
       {
         id: `stage-card-${mode}`,
-        className: `section-card stage-card stage-${mode}${st.focusedStage === mode ? " is-focused" : ""}`
+        className: `section-card stage-card stage-${mode} omt-group${st.focusedStage === mode ? " is-focused" : ""}`
       },
       el(
         "div",
-        { className: "stage-card-head" },
+        { className: "stage-card-head omt-tile omt-stage-head-tile" },
+        buildPixelMosaicTail(doc, stageTone, { seed: mode === "plan" ? 19 : 37, cols: 14, rows: 6 }),
+        el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
         el(
           "div",
-          { className: "stage-title-group" },
+          { className: "stage-title-group omt-tile-front" },
           el("span", { className: "badge accent", textContent: stepBadge }),
           el("span", { className: "section-title", textContent: title }),
           statusBadge
         ),
-        resetBtn
+        resetBtn ? el("div", { className: "omt-tile-front" }, resetBtn) : null
       ),
       el("div", { className: "stage-subtitle", textContent: desc }),
       el(
@@ -1299,23 +1315,29 @@ export function createOrchestrationRenderer({
       registerSliderHandle
     });
 
+    const codingTone = hasCodingWarning
+      ? "neutral"
+      : resolvePixelToneForVendor(codingPreview.providerId || codingPreview.model || "gemini");
+
     const step4Card = el(
       "div",
       {
         id: "stage-card-coding",
-        className: `section-card stage-card stage-coding${st.focusedStage === "coding" ? " is-focused" : ""}`
+        className: `section-card stage-card stage-coding omt-group${st.focusedStage === "coding" ? " is-focused" : ""}`
       },
       el(
         "div",
-        { className: "stage-card-head" },
+        { className: "stage-card-head omt-tile omt-stage-head-tile" },
+        buildPixelMosaicTail(doc, codingTone, { seed: 23, cols: 14, rows: 6 }),
+        el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
         el(
           "div",
-          { className: "stage-title-group" },
+          { className: "stage-title-group omt-tile-front" },
           el("span", { className: "badge teal", textContent: "Step 4" }),
           el("span", { className: "section-title", textContent: "Swarm 并行编码" }),
           codingStatusBadge
         ),
-        codingResetBtn
+        codingResetBtn ? el("div", { className: "omt-tile-front" }, codingResetBtn) : null
       ),
       el("div", {
         className: "stage-subtitle",

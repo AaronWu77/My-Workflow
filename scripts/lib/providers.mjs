@@ -9,10 +9,13 @@ import { acquireLock, releaseDirLockIfOwned } from "./file-lock.mjs";
 import {
   ALLOWED_EFFORTS,
   applyRuntimeSettingsPatch,
+  hasPendingPluginUpdateTx,
+  isProviderTxOverlayAllowed,
   loadSettings,
   normalizeRuntimeSettings,
   resolveEffort,
   resolveModel,
+  resolvePendingPluginUpdateTxPath,
   resolveRuntimeContext,
   writeRuntimeSettingsAtomic
 } from "./runtime-settings.mjs";
@@ -159,13 +162,29 @@ function applyPendingProviderTxLocked(ctx, opts = {}) {
   if (!isPlainObject(tx) || tx.version !== 1 || tx.phase !== "applying") {
     throw new Error("Corrupt provider.tx.json journal.");
   }
+  if (typeof tx.ownerTxId === "string" && tx.ownerTxId.trim().length > 0 && opts.allowOwnedUpdateTx !== true) {
+    throw Object.assign(
+      new Error(
+        "Pending plugin update transaction owns provider.tx.json; run update recovery before replaying or mutating provider state."
+      ),
+      { code: "PENDING_UPDATE_TRANSACTION", ownerTxId: tx.ownerTxId }
+    );
+  }
+  if (hasPendingPluginUpdateTx(ctx, opts) && opts.allowDuringUpdateTx !== true) {
+    throw Object.assign(
+      new Error(
+        "An interrupted plugin update transaction is pending; run update recovery before replaying provider.tx.json."
+      ),
+      { code: "PENDING_UPDATE_TRANSACTION", txPath: resolvePendingPluginUpdateTxPath(ctx, opts) }
+    );
+  }
   applyProviderTxSteps(ctx, tx, opts);
   return true;
 }
 
 export async function withProviderLocks(
   ctx,
-  { includeSettingsLock = false, skipPreRecover = false, timeoutMs } = {},
+  { includeSettingsLock = false, skipPreRecover = false, allowDuringUpdateTx = false, configDir, timeoutMs } = {},
   fn
 ) {
   const resolvedCtx = resolveRuntimeContext(ctx);
@@ -174,6 +193,14 @@ export async function withProviderLocks(
   let dataGuardLock = null;
   let settingsLock = null;
   try {
+    if (!allowDuringUpdateTx && hasPendingPluginUpdateTx(resolvedCtx, { configDir })) {
+      throw Object.assign(
+        new Error(
+          "An interrupted plugin update transaction is pending; run update recovery before modifying provider or settings state."
+        ),
+        { code: "PENDING_UPDATE_TRANSACTION", txPath: resolvePendingPluginUpdateTxPath(resolvedCtx, { configDir }) }
+      );
+    }
     const needsSettingsLock = includeSettingsLock || (!skipPreRecover && fs.existsSync(storeFile(resolvedCtx, "provider.tx.json")));
     if (needsSettingsLock) {
       const settingsDir = path.dirname(resolvedCtx.workflowSettingsPath);
@@ -189,7 +216,7 @@ export async function withProviderLocks(
       fs.mkdirSync(settingsDir, { recursive: true });
       settingsLock = await acquireLock({ dir: settingsDir, lockName: "settings.lock", timeoutMs });
       if (!skipPreRecover) {
-        applyPendingProviderTxLocked(resolvedCtx);
+        applyPendingProviderTxLocked(resolvedCtx, { configDir, allowDuringUpdateTx });
       }
     }
     return await fn(resolvedCtx);
@@ -256,7 +283,12 @@ export function readProvidersSnapshotSync(ctx) {
   const txPath = storeFile(resolvedCtx, "provider.tx.json");
   if (fs.existsSync(txPath)) {
     const tx = JSON.parse(fs.readFileSync(txPath, "utf8"));
-    if (tx?.version === 1 && tx?.phase === "applying" && tx?.nextProviders) {
+    if (
+      tx?.version === 1 &&
+      tx?.phase === "applying" &&
+      tx?.nextProviders &&
+      isProviderTxOverlayAllowed(resolvedCtx, tx)
+    ) {
       return normalizeRegistry(tx.nextProviders);
     }
   }
@@ -2108,11 +2140,14 @@ export function migrateLegacyProvidersAndSettingsLocked(lockedCtx, opts = {}) {
     phase: "applying",
     targetId: "migration-v2"
   };
+  if (typeof opts.ownerTxId === "string" && opts.ownerTxId) {
+    tx.ownerTxId = opts.ownerTxId;
+  }
   if (legacyProvidersNeeded) {
     tx.nextProviders = nextProviders;
   }
   if (settingsChanged) {
-    nextSettings.updatedAt = new Date().toISOString();
+    nextSettings.updatedAt = typeof opts.now === "string" && opts.now ? opts.now : new Date().toISOString();
     tx.nextSettings = nextSettings;
   }
   if (runtimeChanged) {
@@ -2132,10 +2167,24 @@ export function migrateLegacyProvidersAndSettingsLocked(lockedCtx, opts = {}) {
 
 export async function ensureMigrated(ctx, opts = {}) {
   const resolvedCtx = resolveRuntimeContext(ctx);
+  if (hasPendingPluginUpdateTx(resolvedCtx, opts) && opts.allowDuringUpdateTx !== true) {
+    throw Object.assign(
+      new Error(
+        "An interrupted plugin update transaction is pending; run update recovery before migrating provider or workflow settings."
+      ),
+      { code: "PENDING_UPDATE_TRANSACTION", txPath: resolvePendingPluginUpdateTxPath(resolvedCtx, opts) }
+    );
+  }
   if (!needsLegacyMigration(resolvedCtx)) {
     return { migrated: false, providersMigrated: false, settingsChanged: false, runtimeChanged: false };
   }
-  return withProviderLocks(resolvedCtx, { includeSettingsLock: true }, (lockedCtx) =>
-    migrateLegacyProvidersAndSettingsLocked(lockedCtx, opts)
+  return withProviderLocks(
+    resolvedCtx,
+    {
+      includeSettingsLock: true,
+      configDir: opts.configDir,
+      allowDuringUpdateTx: Boolean(opts.allowDuringUpdateTx)
+    },
+    (lockedCtx) => migrateLegacyProvidersAndSettingsLocked(lockedCtx, opts)
   );
 }

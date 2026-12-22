@@ -6,7 +6,11 @@ import path from "node:path";
 
 import { LOCK_TIMEOUT_MS } from "./file-lock.mjs";
 import { readStateSnapshotSync, resolveProviderRouteSpec, withProviderLocks } from "./providers.mjs";
-import { PLUGIN_ROOT as RUNTIME_PLUGIN_ROOT, resolveRuntimeContext } from "./runtime-settings.mjs";
+import {
+  PLUGIN_ROOT as RUNTIME_PLUGIN_ROOT,
+  isProviderTxOverlayAllowed,
+  resolveRuntimeContext
+} from "./runtime-settings.mjs";
 import {
   DEFAULT_CHATGPT_MODELS,
   EXTERNAL_PROVIDER_PREFIX,
@@ -47,6 +51,14 @@ export const POLICY_LABELS = Object.freeze({
   quick_1: "1轮快速模式"
 });
 export const CODEX_EFFORTS = Object.freeze(["follow", "low", "medium", "high", "xhigh", "max"]);
+export const APPEARANCE_MATERIALS = Object.freeze(["matte", "liquid-glass"]);
+export const APPEARANCE_BACKGROUNDS = Object.freeze(["none", "topo-contour"]);
+export const APPEARANCE_PALETTES = Object.freeze(["slate", "neutral", "sand", "mauve"]);
+export const DEFAULT_APPEARANCE = Object.freeze({
+  surfaceMaterial: "matte",
+  backgroundEffect: "none",
+  palette: "slate"
+});
 export const SWARM_NATIVE_FAMILIES = Object.freeze([
   Object.freeze({
     familyId: "gemini-helium",
@@ -143,6 +155,7 @@ export const DEFAULT_WORKFLOW_SETTINGS = Object.freeze({
     plan: Object.freeze({ provider: "follow", model: "follow", effort: "follow" }),
     code: Object.freeze({ provider: "follow", model: "follow", effort: "follow" })
   }),
+  appearance: DEFAULT_APPEARANCE,
   updatedAt: null
 });
 
@@ -282,6 +295,39 @@ function validateOverrideObject(raw, mode, { requireAll = false } = {}) {
   return out;
 }
 
+function validateAppearanceObject(raw, { allowPartial = false } = {}) {
+  if (!isPlainObject(raw)) {
+    throw new Error("appearance must be an object.");
+  }
+  assertAllowedKeys(raw, new Set(["surfaceMaterial", "backgroundEffect", "palette"]), "appearance");
+  const out = {};
+  if (raw.surfaceMaterial !== undefined) {
+    if (!APPEARANCE_MATERIALS.includes(raw.surfaceMaterial)) {
+      throw new Error(`appearance.surfaceMaterial must be one of: ${APPEARANCE_MATERIALS.join(", ")}.`);
+    }
+    out.surfaceMaterial = raw.surfaceMaterial;
+  } else if (!allowPartial) {
+    out.surfaceMaterial = DEFAULT_APPEARANCE.surfaceMaterial;
+  }
+  if (raw.backgroundEffect !== undefined) {
+    if (!APPEARANCE_BACKGROUNDS.includes(raw.backgroundEffect)) {
+      throw new Error(`appearance.backgroundEffect must be one of: ${APPEARANCE_BACKGROUNDS.join(", ")}.`);
+    }
+    out.backgroundEffect = raw.backgroundEffect;
+  } else if (!allowPartial) {
+    out.backgroundEffect = DEFAULT_APPEARANCE.backgroundEffect;
+  }
+  if (raw.palette !== undefined) {
+    if (!APPEARANCE_PALETTES.includes(raw.palette)) {
+      throw new Error(`appearance.palette must be one of: ${APPEARANCE_PALETTES.join(", ")}.`);
+    }
+    out.palette = raw.palette;
+  } else if (!allowPartial) {
+    out.palette = DEFAULT_APPEARANCE.palette;
+  }
+  return out;
+}
+
 export function normalizeWorkflowSettings(raw) {
   if (!isPlainObject(raw)) {
     throw new Error("Workflow settings must be a JSON object.");
@@ -291,7 +337,7 @@ export function normalizeWorkflowSettings(raw) {
   }
   assertAllowedKeys(
     raw,
-    new Set(["version", "reviewPolicies", "swarm", "codexOverrides", "updatedAt"]),
+    new Set(["version", "reviewPolicies", "swarm", "codexOverrides", "appearance", "updatedAt"]),
     "settings"
   );
   assertRequiredKeys(raw, ["reviewPolicies", "swarm", "codexOverrides"], "settings");
@@ -331,6 +377,10 @@ export function normalizeWorkflowSettings(raw) {
       plan: validateOverrideObject(raw.codexOverrides.plan, "plan", { requireAll: true }),
       code: validateOverrideObject(raw.codexOverrides.code, "code", { requireAll: true })
     },
+    appearance:
+      raw.appearance === undefined
+        ? { ...DEFAULT_APPEARANCE }
+        : validateAppearanceObject(raw.appearance, { allowPartial: false }),
     updatedAt: raw.updatedAt ?? null
   };
 }
@@ -349,6 +399,7 @@ export function serializeWorkflowSettingsForDisk(settings) {
       plan: { ...normalized.codexOverrides.plan },
       code: { ...normalized.codexOverrides.code }
     },
+    appearance: { ...normalized.appearance },
     updatedAt: normalized.updatedAt ?? null
   };
 }
@@ -358,7 +409,12 @@ export function readWorkflowSettings(ctx) {
   const txPath = path.join(resolvedCtx.storeDir, "provider.tx.json");
   if (fs.existsSync(txPath)) {
     const tx = JSON.parse(fs.readFileSync(txPath, "utf8"));
-    if (tx?.version === 1 && tx?.phase === "applying" && tx?.nextSettings) {
+    if (
+      tx?.version === 1 &&
+      tx?.phase === "applying" &&
+      tx?.nextSettings &&
+      isProviderTxOverlayAllowed(resolvedCtx, tx)
+    ) {
       return normalizeWorkflowSettings(tx.nextSettings);
     }
   }
@@ -375,12 +431,15 @@ function validateSettingsPatch(input) {
   }
   assertAllowedKeys(
     input,
-    new Set(["resetToDefaults", "reviewPolicies", "swarm", "codexOverrides"]),
+    new Set(["resetToDefaults", "reviewPolicies", "swarm", "codexOverrides", "appearance"]),
     "settings patch"
   );
 
   const hasPatchFields =
-    input.reviewPolicies !== undefined || input.swarm !== undefined || input.codexOverrides !== undefined;
+    input.reviewPolicies !== undefined ||
+    input.swarm !== undefined ||
+    input.codexOverrides !== undefined ||
+    input.appearance !== undefined;
 
   if (input.resetToDefaults !== undefined) {
     if (input.resetToDefaults !== true) {
@@ -425,6 +484,9 @@ function validateSettingsPatch(input) {
     if (input.codexOverrides.code !== undefined) {
       patch.codexOverrides.code = validateOverrideObject(input.codexOverrides.code, "code");
     }
+  }
+  if (input.appearance !== undefined) {
+    patch.appearance = validateAppearanceObject(input.appearance, { allowPartial: true });
   }
   return patch;
 }
@@ -490,6 +552,10 @@ export async function saveWorkflowSettings(input, ctx = {}, opts = {}) {
             ...current.codexOverrides.code,
             ...(validated.codexOverrides?.code || {})
           }
+        },
+        appearance: {
+          ...current.appearance,
+          ...(validated.appearance || {})
         },
         updatedAt: now
       };

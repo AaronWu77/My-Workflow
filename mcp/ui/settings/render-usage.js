@@ -6,12 +6,15 @@ import {
   fmtTokenCell,
   fmtTokens
 } from "./format.js";
+import { buildPixelMosaicTail, resolvePixelToneForVendor } from "../visual-primitives.js";
 
 export function createUsageRenderer({
   el,
+  doc = document,
   controller,
   getRenderToken,
-  getIsSyncingDom
+  getIsSyncingDom,
+  renderStorageSection = () => null
 }) {
   return function renderUsagePanel(st) {
     const snap = st.usageSnapshot;
@@ -60,7 +63,8 @@ export function createUsageRenderer({
           { className: "error-banner" },
           el("div", { className: "error-banner-title", textContent: "读取额度与记录失败" }),
           el("div", { className: "error-banner-msg", textContent: st.usageError })
-        )
+        ),
+        renderStorageSection(st)
       );
     }
 
@@ -72,7 +76,8 @@ export function createUsageRenderer({
         el("div", {
           className: "empty-hint",
           textContent: st.usageLoading ? "正在读取额度与调用记录…" : "点击「立即刷新」获取额度与记录"
-        })
+        }),
+        renderStorageSection(st)
       );
     }
 
@@ -84,17 +89,20 @@ export function createUsageRenderer({
       blocks.push(el("div", { className: "preview-warning", textContent: st.usageError }));
     }
 
+    const routeTone = resolvePixelToneForVendor(`${route?.id || ""} ${route?.label || ""} ${route?.baseUrl || ""}`);
     if (oauth) {
       const accountCard = el(
         "div",
         { className: "metrics-grid" },
         el(
           "div",
-          { className: "metric-card" },
-          el("div", { className: "metric-label", textContent: "ChatGPT 套餐" }),
-          el("div", { className: "metric-value", textContent: snap.account?.planDisplay || "ChatGPT" }),
+          { className: "metric-card omt-tile" },
+          buildPixelMosaicTail(doc, routeTone, { seed: 41, cols: 12, rows: 6 }),
+          el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
+          el("div", { className: "metric-label omt-tile-front", textContent: "ChatGPT 套餐" }),
+          el("div", { className: "metric-value omt-tile-front", textContent: snap.account?.planDisplay || "ChatGPT" }),
           el("div", {
-            className: "metric-sub",
+            className: "metric-sub omt-tile-front",
             textContent: [
               snap.account?.label || "本地账号",
               snap.rateLimits?.resetVouchers ? `重置券 ${snap.rateLimits.resetVouchers} 张` : ""
@@ -105,11 +113,13 @@ export function createUsageRenderer({
         ),
         el(
           "div",
-          { className: "metric-card" },
-          el("div", { className: "metric-label", textContent: "今日 / 累计 Tokens" }),
-          el("div", { className: "metric-value", textContent: fmtTokens(ts.todayTokens) }),
+          { className: "metric-card omt-tile" },
+          buildPixelMosaicTail(doc, "gemini", { seed: 53, cols: 12, rows: 6 }),
+          el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
+          el("div", { className: "metric-label omt-tile-front", textContent: "今日 / 累计 Tokens" }),
+          el("div", { className: "metric-value omt-tile-front", textContent: fmtTokens(ts.todayTokens) }),
           el("div", {
-            className: "metric-sub",
+            className: "metric-sub omt-tile-front",
             textContent: `累计 ${fmtTokens(ts.totalTokens)} · 近7日 ${fmtTokens(ts.weekTokens)}`
           })
         )
@@ -125,21 +135,23 @@ export function createUsageRenderer({
           blocks.push(
             el(
               "div",
-              { className: "quota-card" },
+              { className: "quota-card omt-tile" },
+              buildPixelMosaicTail(doc, rem <= 15 ? "storage" : routeTone, { seed: 61 + idx * 7, cols: 14, rows: 6 }),
+              el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
               el(
                 "div",
-                { className: "quota-head" },
+                { className: "quota-head omt-tile-front" },
                 el("span", { id: labelId, className: "quota-title", textContent: `${w.label} 配额余量` }),
                 el("span", { className: "quota-pct", textContent: `${rem}%` })
               ),
               el("progress", {
-                className: `quota-progress ${toneCls}`.trim(),
+                className: `quota-progress omt-tile-front ${toneCls}`.trim(),
                 max: 100,
                 value: rem,
                 "aria-labelledby": labelId
               }),
               el("div", {
-                className: "quota-meta",
+                className: "quota-meta omt-tile-front",
                 textContent: [`已用 ${w.usedPercent ?? 100 - rem}%`, resetTxt].filter(Boolean).join(" · ")
               })
             )
@@ -159,17 +171,21 @@ export function createUsageRenderer({
           { className: "metrics-grid" },
           el(
             "div",
-            { className: "metric-card" },
-            el("div", { className: "metric-label", textContent: "今日用量" }),
-            el("div", { className: "metric-value", textContent: fmtTokens(ts.todayTokens) }),
-            el("div", { className: "metric-sub", textContent: `今日会话 ${ts.todaySessions ?? 0}` })
+            { className: "metric-card omt-tile" },
+            buildPixelMosaicTail(doc, routeTone, { seed: 41, cols: 12, rows: 6 }),
+            el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
+            el("div", { className: "metric-label omt-tile-front", textContent: "今日用量" }),
+            el("div", { className: "metric-value omt-tile-front", textContent: fmtTokens(ts.todayTokens) }),
+            el("div", { className: "metric-sub omt-tile-front", textContent: `今日会话 ${ts.todaySessions ?? 0}` })
           ),
           el(
             "div",
-            { className: "metric-card" },
-            el("div", { className: "metric-label", textContent: "累计用量" }),
-            el("div", { className: "metric-value", textContent: fmtTokens(ts.totalTokens) }),
-            el("div", { className: "metric-sub", textContent: `总会话 ${ts.totalSessions ?? 0} · ${metricsLabel}` })
+            { className: "metric-card omt-tile" },
+            buildPixelMosaicTail(doc, "gemini", { seed: 53, cols: 12, rows: 6 }),
+            el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
+            el("div", { className: "metric-label omt-tile-front", textContent: "累计用量" }),
+            el("div", { className: "metric-value omt-tile-front", textContent: fmtTokens(ts.totalTokens) }),
+            el("div", { className: "metric-sub omt-tile-front", textContent: `总会话 ${ts.totalSessions ?? 0} · ${metricsLabel}` })
           )
         )
       );
@@ -180,10 +196,12 @@ export function createUsageRenderer({
         blocks.push(
           el(
             "div",
-            { className: "quota-card" },
+            { className: "quota-card omt-tile" },
+            buildPixelMosaicTail(doc, routeTone, { seed: 67, cols: 14, rows: 6 }),
+            el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
             el(
               "div",
-              { className: "quota-head" },
+              { className: "quota-head omt-tile-front" },
               el("span", { className: "quota-title", textContent: "OpenAI 组织本月支出 (UTC)" }),
               el("span", { className: "quota-pct", textContent: spendText })
             )
@@ -448,7 +466,7 @@ export function createUsageRenderer({
     blocks.push(
       el(
         "section",
-        { className: "section-card req-section", "aria-labelledby": "cc-recent-reqs-heading" },
+        { className: "section-card req-section omt-group", "aria-labelledby": "cc-recent-reqs-heading" },
         el(
           "div",
           { className: "section-head-row" },
@@ -468,6 +486,11 @@ export function createUsageRenderer({
         })
       )
     );
+
+    const storageNode = renderStorageSection(st);
+    if (storageNode) {
+      blocks.push(storageNode);
+    }
 
     return el("div", { className: "cc-panel-body" }, blocks);
   };

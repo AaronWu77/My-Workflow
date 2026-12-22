@@ -3,7 +3,7 @@
 [English](./README.md) | **简体中文**
 
 [![CI](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v2.5.1-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v2.5.1)
+[![Release](https://img.shields.io/badge/release-v3.0.0-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v3.0.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981.svg)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-0284c7.svg)](https://nodejs.org/)
 
@@ -61,8 +61,8 @@
 
 ### 内置可视化面板
 
-- **左侧总控中心 (`my_workflow_settings`)**：3 个标签页，内置 368px Popover 模型选择器与双皮肤 28px 光学思考强度滑块（`Starfield` / `Claude` 抖动皮肤、平滑追随收敛与 `prefers-reduced-motion` 适配）、离线 MIT 品牌矢量 SVG 图标（详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）、可点击默认强度胶囊与线路管理、额度与请求记录（`5h`/`7d` 窗口）。
-- **右侧 Sidecar 实时面板 (`sidecars/workflow_panel/`)**：基于 Antigravity 原生 Sidecar 自动绑定当前会话（`window.sidecar.conversationId` + `/preload.js` 亮度主题同步），支持多轮 Swarm 防串台与同会话历史归档只读回看（`历史只读` 徽标与「返回当前轮次」）、HTTP `304 Not Modified` 省流轮询、`X-My-Workflow-Version` 升级自感知提示条（「立即刷新界面」），以及运行中 Codex 审查实时进度、本地 1s 自递增计时与绑定 `auditRunId` 的内联二次确认中止（`POST /api/cancel-audit`，不计入轮次）。
+- **左侧总控中心 (`my_workflow_settings`)**：Oh My Tab 风格极简深/浅色界面（100% 原创 MIT 代码、零 `.innerHTML`），支持 4 套配色（`slate`、`neutral`、`sand`、`mauve`）、2 种材质（`matte` / `liquid-glass`）、可选地形等高线背景（`topo-contour`）、顶部 `MY WORKFLOW` 电子点阵 LED 横幅、右侧像素渐隐卡片、368px Popover 模型选择器与双皮肤 28px 光学思考强度滑块（`Starfield` / `Claude` 抖动皮肤、平滑追随收敛与 `prefers-reduced-motion` 适配）、离线 MIT 品牌矢量 SVG 图标（详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）、可点击默认强度胶囊与线路管理、额度与请求记录（`5h`/`7d` 窗口）、**存储回收站** 与 **GitHub Release 一键安全事务更新**。
+- **右侧 Sidecar 实时面板 (`sidecars/workflow_panel/`)**：基于 Antigravity 原生 Sidecar 自动绑定当前会话（`window.sidecar.conversationId` + `/preload.js` 亮度主题同步），经 `/api/snapshot` 实时同步同一套 Oh My Tab 深/浅色配色、材质与背景设置，内置紧凑电子点阵阶段头图（`STEP 1/6`..`STEP 6/6`、`DONE`、`IDLE`、`ARCHIVE`），支持多轮 Swarm 防串台与同会话历史归档只读回看（`历史只读` 徽标与「返回当前轮次」）、HTTP `304 Not Modified` 省流轮询、`X-My-Workflow-Version` 升级自感知提示条（「立即刷新界面」），以及带像素渐隐尾迹的运行中 Codex 审查实时进度、本地 1s 自递增计时与绑定 `auditRunId` 的内联二次确认中止（`POST /api/cancel-audit`，不计入轮次）。
 
 构建产物 `sidecars/workflow_panel/dist/panel.html` 与 `mcp/dist/settings.html` 已随仓库提交，克隆后即可直接运行。
 
@@ -87,6 +87,10 @@ node scripts/install.mjs status                      # 只读状态与健康检�
 node scripts/install.mjs --config-dir /custom/path   # 覆盖默认 ~/.gemini/config
 node scripts/install.mjs --skip-npm                  # 跳过 npm ci（缺依赖时显式保持禁用）
 node scripts/install.mjs --dry-run --json            # 以 JSON 预览安装计划
+node scripts/install.mjs update --check --json       # 检查最新 GitHub Release 与本地可更新条件
+node scripts/install.mjs update --config-dir /path   # 安全事务化更新（Tarball 或 Git ff-only）
+node scripts/install.mjs storage --json              # 只读磁盘占用扫描（任务、归档、缓存）
+node scripts/install.mjs storage --clean --clear-caches --dry-run --json
 node scripts/install.mjs uninstall                   # 禁用插件（先恢复遗留中断事务）
 node scripts/install.mjs uninstall --purge           # 禁用插件并删除已安装插件目录
 ```
@@ -116,11 +120,11 @@ npm test
 npm run check:privacy
 ```
 
-## 从 v1.x 升级到 v2.5.0
+## 从 v1.x / v2.x 升级到 v3.0.0
 
-> **重要提示**：本地升级或远程同步前，请先**停止/静默所有仍在运行的 v1.x `my-workflow` MCP 服务和 `codex-runner.mjs` 进程**。`providers.json` 的 `version: 2` 会阻止旧版提供商写入器覆盖迁移结果，但旧版 `saveSettings` 写入器仍可能在迁移期间并发写入 `<storeDir>/settings.json`。
+> **重要提示**：从 v1.x 本地升级或远程同步前，请先**停止/静默所有仍在运行的 v1.x `my-workflow` MCP 服务和 `codex-runner.mjs` 进程**。`providers.json` 的 `version: 2` 会阻止旧版提供商写入器覆盖迁移结果，但旧版 `saveSettings` 写入器仍可能在迁移期间并发写入 `<storeDir>/settings.json`。
 
-升级后首次启动（或远程同步）时会自动事务化迁移 `providers.json`、工作流 `settings.json` 与运行时 `settings.json`，且全程不触碰 `credentials.json`。升级后请重启 Antigravity MCP 以加载 `2.5.0` 服务（`toolCount: 12`）与新版 Sidecar。若已打开的右侧 Sidecar 面板通过 `X-My-Workflow-Version` 检测到后端已升级，顶部会自动显示升级提示条与「立即刷新界面」按钮。`npm run sync:remote` 也会校验部署后的 Sidecar 产物（`sidecarCheck.ok === true`），并在 `stderr` 提示检测到的仍在运行的 MCP PID（同时保持 `stdout` 为纯 JSON）。变更与破坏性说明详见 [CHANGELOG.md](./CHANGELOG.md)。
+升级后首次启动（或远程同步 / 事务化 `update`）时会自动迁移 `providers.json`、工作流 `settings.json`（为 v2.x 文件补齐默认 `appearance` 配置）与运行时 `settings.json`，且全程不触碰 `credentials.json`。升级后请重启 Antigravity MCP 以加载 `3.0.0` 服务（`toolCount: 14`，新增 `workflow_app_update` 与 `workflow_app_storage`）与新版 Sidecar。若已打开的右侧 Sidecar 面板通过 `X-My-Workflow-Version` 检测到后端已升级，顶部会自动显示升级提示条与「立即刷新界面」按钮。`npm run sync:remote` 也会校验部署后的 Sidecar 产物（`sidecarCheck.ok === true`），并在 `stderr` 提示检测到的仍在运行的 MCP PID（同时保持 `stdout` 为纯 JSON）。变更与破坏性说明详见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ## 远程同步配置（可选）
 
@@ -144,7 +148,7 @@ npm run check:privacy
 
 ## 相关文档
 
-- [CHANGELOG.md](./CHANGELOG.md) — 发布日志与 v1.x → v2.5.0 迁移说明
+- [CHANGELOG.md](./CHANGELOG.md) — 发布日志与 v1.x / v2.x → v3.0.0 迁移说明
 - [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) — 上游 MIT 图标声明（`@lobehub/icons-static-svg@1.107.0`）
 - [SECURITY.md](./SECURITY.md) — 零密钥设计、权限控制与漏洞反馈
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — 开发流程、反防御性规则与隐私检查

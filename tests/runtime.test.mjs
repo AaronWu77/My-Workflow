@@ -92,6 +92,19 @@ import {
   recordWsFailure,
   resolveTransportPlan
 } from "../scripts/lib/transport.mjs";
+import {
+  DISPOSABLE_CACHE_FILES,
+  cleanStorage,
+  scanStorage,
+  selectStorageCleanupTargets
+} from "../scripts/lib/storage.mjs";
+import {
+  collectLiveWorkflowProtection,
+  collectLiveWorkflowProtectionLocked,
+  collectStateJobReferences,
+  initCodingPhase,
+  recordCodingSliceResult
+} from "../scripts/lib/workflow-state.mjs";
 import { buildDashboardSnapshot, computeSnapshotEtag } from "../scripts/lib/usage.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -3761,5 +3774,344 @@ test("v2.5.0 http-chat executeHttpChatJob paginates >2MiB single-line diff withi
   assert.equal(res.finished.status, "completed");
   assert.equal(assembled, fullDiff);
   assert.ok(pages >= 18 && pages <= 24);
+});
+
+// =============================================================================
+// v3.0.0 Storage Recycle Manager & Retention Lock Integrity Tests
+// =============================================================================
+
+test("v3.0.0 storage: read-only scan/dryRun, state.lock protection, all state job refs, runStartedAt retention, cache/archive-only policies, AND intersection, and payload-first delete", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mw-storage-v3-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const storeDir = path.join(root, "store");
+  const brainRoot = path.join(root, "brain");
+  const jobsDir = path.join(storeDir, "jobs");
+  const settingsPath = path.join(root, "settings.json");
+  fs.mkdirSync(jobsDir, { recursive: true });
+  fs.mkdirSync(brainRoot, { recursive: true });
+  const ctx = { codexHome: root, storeDir, workflowSettingsPath: settingsPath, brainRoot };
+
+  // Helper to seed a job with custom timestamps and payload files
+  const seedJob = (id, { status = "completed", pid = 999999, finishedAt, runStartedAt = null, integrationRunStartedAt = null, extraBytes = 64 } = {}) => {
+    const dir = path.join(jobsDir, id);
+    fs.mkdirSync(dir, { recursive: true });
+    const meta = {
+      id,
+      status,
+      pid,
+      kind: "audit",
+      createdAt: finishedAt,
+      updatedAt: finishedAt,
+      finishedAt,
+      ...(runStartedAt ? { runStartedAt } : {}),
+      ...(integrationRunStartedAt ? { integrationReceipt: { runStartedAt: integrationRunStartedAt } } : {})
+    };
+    fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify(meta, null, 2) + "\n");
+    fs.writeFileSync(path.join(dir, "codex.log"), "x".repeat(extraBytes));
+    fs.writeFileSync(path.join(dir, "output.txt"), "out");
+    return dir;
+  };
+
+  const nowMs = Date.parse("2026-12-22T12:00:00.000Z");
+  const isoDaysAgo = (d) => new Date(nowMs - d * 86400_000).toISOString();
+
+  // 1. collectStateJobReferences covers ALL 6 state.json job reference locations
+  const refs = collectStateJobReferences({
+    planParentJobId: "codex-ref-plan-p",
+    codeParentJobId: "codex-ref-code-p",
+    activeAudits: { "plan-r1": { jobId: "codex-ref-audit-1" } },
+    codingPhase: { slices: { s1: { status: "passed", jobId: "codex-ref-slice-1" } } },
+    reviews: [{ mode: "plan", round: 1, jobId: "codex-ref-review-1" }],
+    history: [{ stage: "done", jobId: "codex-ref-hist-1" }]
+  });
+  assert.deepEqual(
+    [...refs].sort(),
+    [
+      "codex-ref-audit-1",
+      "codex-ref-code-p",
+      "codex-ref-hist-1",
+      "codex-ref-plan-p",
+      "codex-ref-review-1",
+      "codex-ref-slice-1"
+    ]
+  );
+
+  // Seed live conversation workflow + committed archive + pending reset archive
+  const convId = "11111111-2222-4333-8444-555555555555";
+  const wfDir = path.join(brainRoot, convId, "workflow");
+  const archDir = path.join(wfDir, "archive", "2026-12-01T00-00-00-000Z-old");
+  const pendingDir = path.join(wfDir, "archive", "2026-12-22T01-00-00-000Z-pending");
+  fs.mkdirSync(archDir, { recursive: true });
+  fs.mkdirSync(pendingDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(wfDir, "state.json"),
+    JSON.stringify({
+      activeStage: "swarm_coding",
+      runStartedAt: "2026-12-22T10:00:00.000Z",
+      planParentJobId: "codex-ref-plan-p",
+      codeParentJobId: "codex-ref-code-p",
+      activeAudits: { "plan-r1": { jobId: "codex-ref-audit-1" } },
+      codingPhase: {
+        kind: "external_provider",
+        runStartedAt: "2026-12-22T10:30:00.000Z",
+        slices: { s1: { status: "passed", jobId: "codex-ref-slice-1" } }
+      },
+      reviews: [{ mode: "plan", round: 1, jobId: "codex-ref-review-1" }],
+      history: [{ stage: "done", jobId: "codex-ref-hist-1" }]
+    })
+  );
+  fs.writeFileSync(path.join(archDir, "state.json"), JSON.stringify({ activeStage: "done", runStartedAt: "2026-12-01T00:00:00.000Z" }));
+  fs.writeFileSync(path.join(archDir, "plan.md"), "# Old Archive\n");
+  fs.writeFileSync(path.join(pendingDir, ".pending-reset.json"), JSON.stringify({ resetId: "r-pending" }));
+  fs.writeFileSync(path.join(pendingDir, "state.json"), JSON.stringify({ activeStage: "plan_v1", runStartedAt: "2026-12-21T23:00:00.000Z", planParentJobId: "codex-pending-ref-1" }));
+
+  // Seed jobs: protected refs, runStartedAt, receipt runStartedAt, active live PID, dead stale active, and aged deletable jobs
+  for (const id of refs) {
+    seedJob(id, { finishedAt: isoDaysAgo(30) });
+  }
+  seedJob("codex-pending-ref-1", { finishedAt: isoDaysAgo(25) });
+  seedJob("codex-run-match-1", { finishedAt: isoDaysAgo(20), runStartedAt: "2026-12-22T10:00:00.000Z" });
+  seedJob("codex-receipt-match-1", { finishedAt: isoDaysAgo(20), integrationRunStartedAt: "2026-12-22T10:30:00.000Z" });
+  seedJob("codex-live-active-1", { status: "running", pid: process.pid, finishedAt: isoDaysAgo(20) });
+  seedJob("codex-stale-dead-1", { status: "running", pid: 999999, finishedAt: isoDaysAgo(15) });
+  seedJob("codex-old-del-1", { finishedAt: isoDaysAgo(12) });
+  seedJob("codex-old-del-2", { finishedAt: isoDaysAgo(10) });
+  seedJob("codex-recent-del-1", { finishedAt: isoDaysAgo(2) });
+
+  // Seed allowlisted caches + protected non-cache files
+  for (const name of DISPOSABLE_CACHE_FILES) {
+    fs.writeFileSync(path.join(storeDir, name), '{"cached":true}\n');
+  }
+  fs.writeFileSync(path.join(storeDir, "credentials.json"), '{"keep":true}\n');
+  fs.writeFileSync(path.join(storeDir, "providers.json"), '{"version":2,"providers":[]}\n');
+
+  const deadAliveOpts = { isAlive: (pid) => pid === process.pid };
+
+  // 2. scanStorage & dryRun: true perform ZERO disk mutations (stale active job stays "running" on disk, no lock files created)
+  const beforeStaleRaw = fs.readFileSync(path.join(jobsDir, "codex-stale-dead-1", "meta.json"), "utf8");
+  const scan = scanStorage({ ctx, brainRoot, jobsRoot: jobsDir, aliveOpts: deadAliveOpts });
+  const dry = await cleanStorage({
+    ctx,
+    brainRoot,
+    jobsRoot: jobsDir,
+    policy: { jobsOlderThanDays: 7, pruneAllArchives: true, clearCaches: true },
+    dryRun: true,
+    nowMs,
+    aliveOpts: deadAliveOpts
+  });
+  assert.equal(dry.dryRun, true);
+  assert.equal(fs.readFileSync(path.join(jobsDir, "codex-stale-dead-1", "meta.json"), "utf8"), beforeStaleRaw);
+  assert.equal(fs.existsSync(path.join(wfDir, "state.lock")), false);
+  assert.equal(fs.existsSync(path.join(storeDir, "jobs-retention.lock")), false);
+
+  const byId = new Map(scan.jobs.map((j) => [j.id, j]));
+  for (const id of refs) assert.equal(byId.get(id).protected, true, `${id} must be protected`);
+  assert.equal(byId.get("codex-pending-ref-1").protected, true);
+  assert.equal(byId.get("codex-run-match-1").protectReason, "live_workflow_run");
+  assert.equal(byId.get("codex-receipt-match-1").protectReason, "live_workflow_run");
+  assert.equal(byId.get("codex-live-active-1").protectReason, "active");
+  assert.equal(byId.get("codex-stale-dead-1").staleActive, true);
+  assert.equal(byId.get("codex-stale-dead-1").protected, false);
+
+  // 3. Policy-XOR-items validation
+  assert.throws(() => selectStorageCleanupTargets(scan, {}), (e) => e.code === "INVALID_CLEANUP_SELECTOR");
+  assert.throws(
+    () => selectStorageCleanupTargets(scan, { policy: { clearCaches: true }, items: { clearCaches: true } }),
+    (e) => e.code === "INVALID_CLEANUP_SELECTOR"
+  );
+
+  // 4. Cache-only and archive-only policies select STRICTLY 0 jobs
+  const cacheOnly = selectStorageCleanupTargets(scan, { policy: { clearCaches: true }, nowMs });
+  assert.deepEqual(cacheOnly.selectedJobs, []);
+  assert.equal(cacheOnly.selectedCaches.length, DISPOSABLE_CACHE_FILES.length);
+  const archOnly = selectStorageCleanupTargets(scan, { policy: { pruneAllArchives: true }, nowMs });
+  assert.deepEqual(archOnly.selectedJobs, []);
+  assert.equal(archOnly.selectedArchives.length, 1);
+
+  // 5. Policy intersection: keepLatestJobs=1 AND jobsOlderThanDays=7 (protected jobs do not consume budget)
+  // Deletable newest-first: recent-del-1 (2d), old-del-2 (10d), old-del-1 (12d), stale-dead-1 (15d)
+  const intersected = selectStorageCleanupTargets(scan, {
+    policy: { keepLatestJobs: 1, jobsOlderThanDays: 7 },
+    nowMs
+  });
+  assert.deepEqual(
+    intersected.selectedJobs.map((j) => j.id).sort(),
+    ["codex-old-del-1", "codex-old-del-2", "codex-stale-dead-1"]
+  );
+  // keepLatestJobs=2 excludes recent-del-1 AND old-del-2
+  const intersected2 = selectStorageCleanupTargets(scan, {
+    policy: { keepLatestJobs: 2, jobsOlderThanDays: 7 },
+    nowMs
+  });
+  assert.deepEqual(
+    intersected2.selectedJobs.map((j) => j.id).sort(),
+    ["codex-old-del-1", "codex-stale-dead-1"]
+  );
+
+  // 6. collectLiveWorkflowProtectionLocked waits for live state.lock before reading live + pending archives
+  const heldStateLock = await acquireLock({ dir: wfDir, lockName: "state.lock", timeoutMs: 2000 });
+  const protT0 = Date.now();
+  setTimeout(() => releaseDirLockIfOwned(heldStateLock), 120);
+  const lockedProt = await collectLiveWorkflowProtectionLocked(brainRoot, { timeoutMs: 2000 });
+  assert.ok(Date.now() - protT0 >= 90);
+  assert.equal(lockedProt.referencedJobIds.has("codex-pending-ref-1"), true);
+  assert.equal(lockedProt.liveRunStartedAts.has("2026-12-22T10:00:00.000Z"), true);
+  assert.equal(collectLiveWorkflowProtection(brainRoot).referencedJobIds.has("codex-ref-plan-p"), true);
+
+  // 7. cleanStorage execution: reconciles stale dead job under job.lock without timeout, deletes payload-first/meta-last, keeps protected & credentials/providers
+  const execRes = await cleanStorage({
+    ctx,
+    brainRoot,
+    jobsRoot: jobsDir,
+    policy: { keepLatestJobs: 1, jobsOlderThanDays: 7, clearCaches: true },
+    dryRun: false,
+    nowMs,
+    aliveOpts: deadAliveOpts
+  });
+  assert.equal(execRes.ok, true);
+  assert.equal(execRes.dryRun, false);
+  assert.deepEqual(
+    execRes.deletedJobs.map((j) => j.id).sort(),
+    ["codex-old-del-1", "codex-old-del-2", "codex-stale-dead-1"]
+  );
+  assert.equal(fs.existsSync(path.join(jobsDir, "codex-stale-dead-1")), false);
+  assert.equal(fs.existsSync(path.join(jobsDir, "codex-recent-del-1")), true);
+  assert.equal(fs.existsSync(path.join(jobsDir, "codex-ref-plan-p")), true);
+  assert.equal(fs.existsSync(path.join(storeDir, "credentials.json")), true);
+  assert.equal(fs.existsSync(path.join(storeDir, "providers.json")), true);
+  for (const name of DISPOSABLE_CACHE_FILES) {
+    assert.equal(fs.existsSync(path.join(storeDir, name)), false);
+  }
+  assert.equal(execRes.freedBytes > 0, true);
+
+  // 8. Real intermediate partial-delete failure (EBUSY on 2nd payload file): preserves meta.json, reports partial freedBytes accurately, and retries cleanly
+  const partialJobDir = path.join(jobsDir, "codex-partial-retry-1");
+  fs.mkdirSync(partialJobDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(partialJobDir, "meta.json"),
+    JSON.stringify({ id: "codex-partial-retry-1", status: "completed", finishedAt: isoDaysAgo(20) }) + "\n"
+  );
+  fs.writeFileSync(path.join(partialJobDir, "a-first.log"), "A".repeat(2048));
+  fs.writeFileSync(path.join(partialJobDir, "z-locked.log"), "Z".repeat(4096));
+  const failFirstRes = await cleanStorage({
+    ctx,
+    brainRoot,
+    jobsRoot: jobsDir,
+    items: { jobIds: ["codex-partial-retry-1", "codex-ref-plan-p", "codex-missing-9"] },
+    dryRun: false,
+    nowMs,
+    aliveOpts: deadAliveOpts,
+    rmSyncImpl: (targetPath, opts) => {
+      if (path.basename(targetPath) === "z-locked.log") {
+        const err = new Error("Simulated EBUSY lock");
+        err.code = "EBUSY";
+        throw err;
+      }
+      return fs.rmSync(targetPath, opts);
+    }
+  });
+  assert.deepEqual(failFirstRes.deletedJobs, []);
+  assert.equal(fs.existsSync(path.join(partialJobDir, "a-first.log")), false);
+  assert.equal(fs.existsSync(path.join(partialJobDir, "meta.json")), true, "meta.json must remain intact on partial failure");
+  assert.equal(failFirstRes.freedBytes, 2048, "freedBytes must include bytes freed before EBUSY failure");
+  const partialSkip = failFirstRes.skipped.find((s) => s.id === "codex-partial-retry-1");
+  assert.equal(partialSkip?.reason, "delete_failed");
+  assert.equal(partialSkip?.retryable, true);
+  assert.equal(partialSkip?.partialFreedBytes, 2048);
+  assert.equal(failFirstRes.skipped.some((s) => s.id === "codex-ref-plan-p" && s.reason === "live_workflow"), true);
+  assert.equal(failFirstRes.skipped.some((s) => s.id === "codex-missing-9" && s.reason === "not_found"), true);
+
+  // Retry succeeds and cleans remaining locked payload + meta.json
+  const retryRes = await cleanStorage({
+    ctx,
+    brainRoot,
+    jobsRoot: jobsDir,
+    items: { jobIds: ["codex-partial-retry-1"] },
+    dryRun: false,
+    nowMs,
+    aliveOpts: deadAliveOpts
+  });
+  assert.deepEqual(retryRes.deletedJobs.map((j) => j.id), ["codex-partial-retry-1"]);
+  assert.equal(fs.existsSync(partialJobDir), false);
+
+  // 8b. Newly committed archive of a 30-day-old workflow must NOT be deleted by 7-day archive policy (uses archive creation timestamp, not stale state.updatedAt)
+  const freshArchStamp = new Date(nowMs - 60_000).toISOString().replace(/[:.]/g, "-");
+  const freshArchId = `${freshArchStamp}-aabbccdd`;
+  const freshArchDir = path.join(wfDir, "archive", freshArchId);
+  fs.mkdirSync(freshArchDir, { recursive: true });
+  fs.writeFileSync(path.join(freshArchDir, "state.json"), JSON.stringify({ activeStage: "done", updatedAt: isoDaysAgo(40) }));
+  const archAgeDry = await cleanStorage({
+    ctx,
+    brainRoot,
+    jobsRoot: jobsDir,
+    policy: { archivesOlderThanDays: 7 },
+    dryRun: true,
+    nowMs,
+    aliveOpts: deadAliveOpts
+  });
+  assert.equal(
+    archAgeDry.plannedArchives.some((a) => a.archiveId === freshArchId),
+    false,
+    "freshly created archive of an old workflow must not be selected by 7-day archive cleanup"
+  );
+
+  // 8c. Mismatched meta.id inside job directory is protected/rejected as invalid_meta (never reconciles wrong job)
+  const mismatchDir = path.join(jobsDir, "codex-mismatch-dir");
+  fs.mkdirSync(mismatchDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(mismatchDir, "meta.json"),
+    JSON.stringify({ id: "codex-other-victim", status: "running", pid: 999999 }) + "\n"
+  );
+  const mismatchScan = scanStorage({ ctx, brainRoot, jobsRoot: jobsDir, aliveOpts: deadAliveOpts });
+  const mismatchItem = mismatchScan.jobs.find((j) => j.id === "codex-mismatch-dir");
+  assert.equal(mismatchItem?.protected, true);
+  assert.equal(mismatchItem?.protectReason, "invalid_meta");
+
+  // 9. jobs-retention.lock serializes recordCodingSliceResult for BOTH passed and failed slices
+  const sliceConvWf = path.join(brainRoot, "22222222-2222-4333-8444-555555555555", "workflow");
+  fs.mkdirSync(sliceConvWf, { recursive: true });
+  fs.writeFileSync(
+    path.join(sliceConvWf, "state.json"),
+    JSON.stringify({
+      activeStage: "plan_final",
+      planRound: 1,
+      activePolicies: { plan: "converge_5", code: "converge_5" },
+      finalizedPhases: {
+        plan: { round: 1, maxDisplay: 5, policy: "converge_5", finalizedAt: "2026-12-22T09:00:00.000Z" }
+      },
+      reviews: [{ mode: "plan", round: 1, verdict: "PASS", file: "reviews/plan-round-1.md", updatedAt: "2026-12-22T09:00:00.000Z" }]
+    })
+  );
+  await initCodingPhase(sliceConvWf, {
+    kind: "external_provider",
+    slices: ["slice-pass", "slice-fail"]
+  });
+  for (const [id, status, exitCode] of [
+    ["codex-slice-pass-1", "completed", 0],
+    ["codex-slice-fail-1", "failed", 1]
+  ]) {
+    const dir = path.join(jobsDir, id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "meta.json"),
+      JSON.stringify({ id, status, exitCode, createdAt: new Date().toISOString() }) + "\n"
+    );
+  }
+
+  for (const [sliceId, result, jobId] of [
+    ["slice-pass", "passed", "codex-slice-pass-1"],
+    ["slice-fail", "failed", "codex-slice-fail-1"]
+  ]) {
+    const retLock = await acquireLock({ dir: storeDir, lockName: "jobs-retention.lock", timeoutMs: 2000 });
+    const startMs = Date.now();
+    setTimeout(() => releaseDirLockIfOwned(retLock), 120);
+    await recordCodingSliceResult(sliceConvWf, {
+      sliceId,
+      result,
+      jobId,
+      ctx: { ...ctx, timeoutMs: 2000 }
+    });
+    assert.ok(Date.now() - startMs >= 90, `recordCodingSliceResult(${result}) must wait for jobs-retention.lock`);
+  }
 });
 

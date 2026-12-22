@@ -28,6 +28,7 @@ import {
   isSelectableExternalModel,
   rebaseTargetSettings,
   resolveTargetNativeFamilyEffort,
+  syncSettingsTheme,
   THIRD_PARTY_ICON_ATTRIBUTION
 } from "../mcp/ui/settings.js";
 import { renderVendorIcon, resolveVendorIconKey } from "../mcp/ui/settings/icons.js";
@@ -281,10 +282,20 @@ test("createSidecarTransport enforces host-only conversationId, standalone URL f
   emptyCtrl.dispose();
 
   const idleTimers = [];
+  let idleFetched = 0;
   const idleCtrl = createPanelController({
     transport: makeTransport({
       getConversationId: () => "",
-      fetchSnapshot: async () => { throw new Error("should not fetch when no_conversation"); }
+      fetchSnapshot: async (args) => {
+        idleFetched += 1;
+        assert.equal(args.conversationId, "");
+        return {
+          conversationId: null,
+          hasWorkflow: false,
+          reason: "no_conversation",
+          appearance: { surfaceMaterial: "liquid-glass", backgroundEffect: "topo-contour", palette: "mauve" }
+        };
+      }
     }),
     setTimer: (_fn, ms) => {
       idleTimers.push(ms);
@@ -293,7 +304,14 @@ test("createSidecarTransport enforces host-only conversationId, standalone URL f
     clearTimer: () => {}
   });
   idleCtrl.start();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(idleFetched, 1);
   assert.equal(idleCtrl.state.emptyReason, "no_conversation");
+  assert.deepEqual(idleCtrl.state.appearance, {
+    surfaceMaterial: "liquid-glass",
+    backgroundEffect: "topo-contour",
+    palette: "mauve"
+  });
   assert.deepEqual(idleTimers, [250, 3000]);
   idleCtrl.dispose();
 });
@@ -1310,6 +1328,7 @@ function createMockDocument() {
     setAttribute(k, v) {
       this.attrs[k] = String(v);
       if (k === "id") this.id = String(v);
+      if (k === "class") this.className = String(v);
       if (k === "open") this.open = true;
     }
     getAttribute(k) {
@@ -6526,6 +6545,521 @@ test("v2.5.0 R2 regressions: stale refreshSnapshot/cancelAudit callbacks never m
   assert.equal(ctrl.state.cancellingRunId, null);
 
   ctrl.dispose();
+});
+
+// =============================================================================
+// v3.0.0 16-State WCAG Contrast Matrix, Theme Sync, Appearance Queue,
+// Updater/Storage 2-Step Confirm, and Sidecar Visual Primitives Tests
+// =============================================================================
+
+function parseCssCustomProps(cssText, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(?:^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`, "g");
+  const props = {};
+  let match;
+  while ((match = re.exec(cssText)) !== null) {
+    const declRe = /(--[a-z0-9-]+)\s*:\s*([^;]+);/gi;
+    let dm;
+    while ((dm = declRe.exec(match[1])) !== null) {
+      props[dm[1]] = dm[2].trim();
+    }
+  }
+  return props;
+}
+
+function parseTopLevelCssProps(cssText, selector) {
+  // Strip @media blocks so base token matrix isn't overwritten by reduced-transparency/prefers-color-scheme
+  let stripped = "";
+  let i = 0;
+  while (i < cssText.length) {
+    if (cssText.startsWith("@media", i)) {
+      const brace = cssText.indexOf("{", i);
+      if (brace < 0) break;
+      let depth = 1;
+      let j = brace + 1;
+      while (j < cssText.length && depth > 0) {
+        if (cssText[j] === "{") depth += 1;
+        else if (cssText[j] === "}") depth -= 1;
+        j += 1;
+      }
+      i = j;
+      continue;
+    }
+    stripped += cssText[i];
+    i += 1;
+  }
+  return parseCssCustomProps(stripped, selector);
+}
+
+function parseColorRgba(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(s);
+  if (hex) {
+    const h = hex[1].length === 3 ? hex[1].split("").map((c) => c + c).join("") : hex[1];
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+  }
+  const rgba = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(s);
+  if (rgba) {
+    return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), rgba[4] === undefined ? 1 : Number(rgba[4])];
+  }
+  throw new Error(`Unsupported CSS color format in contrast matrix: ${raw}`);
+}
+
+function compositeOver(fg, bg) {
+  const a = fg[3];
+  return [
+    Math.round(fg[0] * a + bg[0] * (1 - a)),
+    Math.round(fg[1] * a + bg[1] * (1 - a)),
+    Math.round(fg[2] * a + bg[2] * (1 - a)),
+    1
+  ];
+}
+
+function wcagContrastRatio(c1, c2) {
+  const lin = (v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+  const l1 = lum(c1);
+  const l2 = lum(c2);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+test("v3.0.0 16-state WCAG contrast matrix & theme hygiene for both settings.css and styles.css", () => {
+  const palettes = ["slate", "neutral", "sand", "mauve"];
+  const themes = ["light", "dark"];
+  const surfaces = ["matte", "liquid-glass"];
+
+  for (const fileName of ["settings.css", "styles.css"]) {
+    const css = fs.readFileSync(path.join(rootDir, "mcp", "ui", fileName), "utf8");
+    const noComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+    assert.equal(/color-mix\(\s*in\s+oklch\b/i.test(noComments), false, `${fileName} must not use oklch color-mix`);
+    assert.match(noComments, /color-scheme\s*:\s*light\s+dark/, `${fileName} must declare light dark color-scheme`);
+    assert.match(noComments, /\[data-theme="light"\]/, `${fileName} must define light theme`);
+    assert.match(noComments, /\[data-theme="dark"\]/, `${fileName} must define dark theme`);
+    assert.match(noComments, /@media\s*\(\s*prefers-reduced-transparency\s*:\s*reduce\s*\)/, `${fileName} must degrade under reduced transparency`);
+    assert.match(noComments, /@media\s*\(\s*prefers-reduced-motion\s*:\s*no-preference\s*\)/, `${fileName} must gate motion`);
+    assert.match(noComments, /@media\s*\(\s*forced-colors\s*:\s*active\s*\)/, `${fileName} must support forced-colors`);
+
+    if (fileName === "styles.css") {
+      assert.match(noComments, /\.digest-tile\s*\{[^}]*border:\s*1px solid var\(--omt-control-border\)/, "styles.css .digest-tile must use --omt-control-border");
+      assert.match(noComments, /\.tabbar\s*\{[^}]*border:\s*1px solid var\(--omt-control-border\)/, "styles.css .tabbar must use --omt-control-border");
+      assert.match(noComments, /\.tab-btn\[aria-selected="true"\]\s*\{[^}]*border-color:\s*var\(--omt-control-border\)/, "styles.css selected .tab-btn must use --omt-control-border");
+    }
+
+    const rootProps = parseTopLevelCssProps(noComments, ":root");
+    for (const theme of themes) {
+      const themeProps = { ...rootProps, ...parseTopLevelCssProps(noComments, `[data-theme="${theme}"]`) };
+      for (const palette of palettes) {
+        const lightPal = parseTopLevelCssProps(noComments, `[data-palette="${palette}"]`);
+        const themedPal = parseTopLevelCssProps(noComments, `[data-theme="${theme}"][data-palette="${palette}"]`);
+        for (const surface of surfaces) {
+          const lightSurf = surface === "liquid-glass" ? parseTopLevelCssProps(noComments, `[data-surface="liquid-glass"]`) : {};
+          const themedSurf = surface === "liquid-glass" ? parseTopLevelCssProps(noComments, `[data-theme="${theme}"][data-surface="liquid-glass"]`) : {};
+          const resolved = { ...themeProps, ...lightPal, ...themedPal, ...lightSurf, ...themedSurf };
+          const label = `${fileName} [${theme}/${palette}/${surface}]`;
+
+          const bg = parseColorRgba(resolved["--omt-bg"]);
+          const grp = compositeOver(parseColorRgba(resolved["--omt-group"]), bg);
+          const tile = compositeOver(parseColorRgba(resolved["--omt-tile"]), bg);
+          const nestedTile = compositeOver(parseColorRgba(resolved["--omt-tile"]), grp);
+          const fg = parseColorRgba(resolved["--omt-fg"]);
+          const muted = parseColorRgba(resolved["--omt-muted"]);
+          const border = parseColorRgba(resolved["--omt-control-border"]);
+          const led = parseColorRgba(resolved["--omt-led-on"]);
+
+          for (const [bgName, bgCol] of [["bg", bg], ["group", grp], ["tile", tile], ["nestedTile", nestedTile]]) {
+            const fgCr = wcagContrastRatio(fg, bgCol);
+            const mutedCr = wcagContrastRatio(muted, bgCol);
+            const borderCr = wcagContrastRatio(border, bgCol);
+            const ledCr = wcagContrastRatio(led, bgCol);
+            assert.ok(fgCr >= 4.5, `${label} --omt-fg on ${bgName} contrast ${fgCr.toFixed(2)} < 4.5`);
+            assert.ok(mutedCr >= 4.5, `${label} --omt-muted on ${bgName} contrast ${mutedCr.toFixed(2)} < 4.5`);
+            assert.ok(borderCr >= 3.0, `${label} --omt-control-border on ${bgName} contrast ${borderCr.toFixed(2)} < 3.0`);
+            assert.ok(ledCr >= 3.0, `${label} --omt-led-on on ${bgName} contrast ${ledCr.toFixed(2)} < 3.0`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("v3.0.0 runtime theme sync, updateAppearance via enqueuePatch (with failed save/reset recovery), and 2-step Updater/Storage UI flows", async () => {
+  // 1. Runtime Dark <-> Light toggle for syncSettingsTheme & syncSidecarTheme
+  const makeRootDoc = () => {
+    const attrs = {};
+    const styles = {};
+    return {
+      documentElement: {
+        dataset: {},
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return attrs[k] ?? null; },
+        style: {
+          colorScheme: "",
+          setProperty(k, v) { styles[k] = String(v); },
+          getPropertyValue(k) { return styles[k] || ""; }
+        }
+      }
+    };
+  };
+
+  const sDoc = makeRootDoc();
+  let hostTheme = "dark";
+  assert.equal(syncSettingsTheme({ ctx: { theme: hostTheme }, doc: sDoc, win: {}, applyTheme: () => {} }), "dark");
+  assert.equal(sDoc.documentElement.dataset.theme, "dark");
+  assert.equal(sDoc.documentElement.style.getPropertyValue("color-scheme"), "dark");
+
+  hostTheme = "light";
+  assert.equal(syncSettingsTheme({ ctx: { theme: hostTheme }, doc: sDoc, win: {}, applyTheme: () => {} }), "light");
+  assert.equal(sDoc.documentElement.dataset.theme, "light");
+
+  // 1b. Partial host-context notification (resize without theme) must preserve explicit dark host theme
+  const partialDoc = makeRootDoc();
+  const partialWin = { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
+  let mergedHostCtx = { theme: "dark" };
+  const partialApp = {
+    ontoolinput: null,
+    ontoolresult: null,
+    onhostcontextchanged: null,
+    async connect() {},
+    getHostContext() { return mergedHostCtx; },
+    async callServerTool({ name }) {
+      if (name === "workflow_app_get_settings") return { structuredContent: makeSettingsPayload() };
+      return { structuredContent: {} };
+    }
+  };
+  const partialCtrl = createSettingsController({ app: partialApp, onRender: () => {} });
+  await connectSettingsApp({
+    app: partialApp,
+    controller: partialCtrl,
+    applyTheme: () => {},
+    applyVariables: () => {},
+    doc: partialDoc,
+    win: partialWin
+  });
+  assert.equal(partialDoc.documentElement.dataset.theme, "dark");
+  // Simulate partial notification carrying only containerDimensions (no theme)
+  partialApp.onhostcontextchanged({ containerDimensions: { width: 420, height: 800 } });
+  assert.equal(partialDoc.documentElement.dataset.theme, "dark", "partial host-context update must not drop dark theme to OS light");
+  partialCtrl.dispose();
+
+  // 1c. Updater UI: HTTP failure (ok:false, offline:false) never displays '已是最新'; pendingTransaction offers recover; malformed apply fails closed
+  const updErrCalls = [];
+  const updErrApp = {
+    async callServerTool({ name, arguments: args }) {
+      updErrCalls.push({ name, args });
+      if (name === "workflow_app_get_settings") return { structuredContent: makeSettingsPayload() };
+      if (name === "workflow_app_update") {
+        if (args.action === "check" && args.force === false) {
+          return {
+            structuredContent: {
+              ok: false,
+              offline: false,
+              error: "HTTP 403 rate limit exceeded",
+              currentVersion: "3.0.0",
+              installed: true,
+              pendingTransaction: false,
+              installMode: "git",
+              activeJobIds: [],
+              updateAvailable: false,
+              canRecover: false,
+              canApply: false
+            }
+          };
+        }
+        if (args.action === "check" && args.force === true) {
+          return {
+            structuredContent: {
+              ok: true,
+              currentVersion: "3.0.0",
+              latestVersion: "3.1.0",
+              installed: true,
+              pendingTransaction: true,
+              installMode: "git",
+              activeJobIds: [],
+              updateAvailable: true,
+              canRecover: true,
+              canApply: false,
+              blockCode: "PENDING_TRANSACTION",
+              blockMessage: "Pending tx"
+            }
+          };
+        }
+        if (args.action === "recover") {
+          return { structuredContent: { ok: true, recovered: true, currentVersion: "3.0.0" } };
+        }
+        if (args.action === "apply") {
+          return { content: [{ type: "text", text: "ok" }] }; // missing structuredContent!
+        }
+      }
+      return { structuredContent: {} };
+    }
+  };
+  const updDoc = createMockDocument();
+  const updRoot = updDoc.createElement("div");
+  const updCtrl = createSettingsController({ app: updErrApp, onRender: () => updRender() });
+  const updRender = createSettingsRenderer({ rootEl: updRoot, controller: updCtrl, doc: updDoc });
+  await updCtrl.loadSettings();
+  updCtrl.toggleUpdateDrawer(true, { autoCheck: false });
+  await updCtrl.checkUpdate({ force: false });
+  const readText = (n) => (n ? (n.textContent || "") + (n.children || []).map(readText).join(" ") : "");
+  const httpErrText = readText(updRoot);
+  assert.match(httpErrText, /检查失败/);
+  assert.match(httpErrText, /HTTP 403 rate limit exceeded/);
+  assert.doesNotMatch(httpErrText, /已是最新/);
+
+  // Pending transaction -> recover 2-step UI
+  await updCtrl.checkUpdate({ force: true });
+  assert.match(readText(updRoot), /恢复中断的更新事务/);
+  updCtrl.setUpdateConfirmArmed(true);
+  await updCtrl.recoverUpdate();
+  assert.ok(updErrCalls.some((c) => c.name === "workflow_app_update" && c.args.action === "recover"));
+
+  // Missing structuredContent on applyUpdate must fail closed (never fabricate ok:true)
+  updCtrl.state.updateInfo = { ok: true, canApply: true, canRecover: false, updateAvailable: true, latestVersion: "3.1.0" };
+  updCtrl.setUpdateConfirmArmed(true);
+  const badApply = await updCtrl.applyUpdate();
+  assert.equal(badApply, null);
+  assert.equal(updCtrl.state.updateResult, null);
+  assert.match(updCtrl.state.updateError || "", /响应格式无效/);
+  updRender.dispose();
+  updCtrl.dispose();
+
+  const rDoc = makeRootDoc();
+  let sideBg = "rgb(23, 24, 27)";
+  const sideWin = { getComputedStyle: () => ({ getPropertyValue: (k) => (k === "--background" ? sideBg : "") }) };
+  assert.equal(syncSidecarTheme(rDoc, sideWin), "dark");
+  assert.equal(rDoc.documentElement.style.colorScheme, "dark");
+  sideBg = "rgb(249, 249, 251)";
+  assert.equal(syncSidecarTheme(rDoc, sideWin), "light");
+  assert.equal(rDoc.documentElement.style.colorScheme, "light");
+
+  // 2. updateAppearance routed through enqueuePatch (recovers after failed save/reset) + Updater & Storage 2-step confirmation
+  const basePayload = makeSettingsPayload();
+  basePayload.settings.appearance = { surfaceMaterial: "matte", backgroundEffect: "none", palette: "slate" };
+  let savedSettings = structuredClone(basePayload.settings);
+  let failNextSave = true;
+  const toolCalls = [];
+
+  const mockApp = {
+    async callServerTool({ name, arguments: args }) {
+      toolCalls.push({ name, args });
+      if (name === "workflow_app_get_settings") {
+        return {
+          structuredContent: {
+            ...structuredClone(basePayload),
+            settings: structuredClone(savedSettings)
+          }
+        };
+      }
+      if (name === "workflow_app_save_settings") {
+        if (failNextSave) {
+          failNextSave = false;
+          return { isError: true, content: [{ type: "text", text: "Simulated disk error" }] };
+        }
+        if (args.resetToDefaults) {
+          savedSettings = structuredClone(basePayload.settings);
+        } else if (args.appearance) {
+          savedSettings.appearance = { ...savedSettings.appearance, ...args.appearance };
+        }
+        return {
+          structuredContent: {
+            ...structuredClone(basePayload),
+            settings: structuredClone(savedSettings)
+          }
+        };
+      }
+      if (name === "workflow_app_update") {
+        if (args.action === "recover") {
+          return { structuredContent: { ok: true, targetDir: "/tmp/mw" } };
+        }
+        if (args.action === "check") {
+          return {
+            structuredContent: {
+              ok: true,
+              currentVersion: "2.5.1",
+              latestVersion: "3.0.0",
+              tagName: "v3.0.0",
+              installMode: "tarball",
+              updateAvailable: true,
+              canApply: true,
+              activeJobIds: []
+            }
+          };
+        }
+        return {
+          structuredContent: { ok: true, mode: "tarball", version: args.targetVersion }
+        };
+      }
+      if (name === "workflow_app_storage") {
+        if (args.action === "scan") {
+          return {
+            structuredContent: {
+              jobs: [
+                { id: "codex-prot-1", status: "running", bytes: 100, protected: true, protectReason: "active" },
+                { id: "codex-old-1", status: "completed", bytes: 2048, protected: false, protectReason: null }
+              ],
+              archives: [],
+              caches: [{ name: "update_cache.json", bytes: 512 }],
+              totals: { jobsBytes: 2148, jobsCount: 2, archivesBytes: 0, archivesCount: 0, cachesBytes: 512, cachesCount: 1, totalBytes: 2660 }
+            }
+          };
+        }
+        if (args.dryRun) {
+          return {
+            structuredContent: {
+              ok: true,
+              dryRun: true,
+              plannedJobs: [{ id: "codex-old-1", bytes: 2048 }],
+              plannedArchives: [],
+              plannedCaches: [{ name: "update_cache.json", bytes: 512 }],
+              estimatedFreedBytes: 2560,
+              skipped: []
+            }
+          };
+        }
+        return {
+          structuredContent: {
+            ok: true,
+            dryRun: false,
+            deletedJobs: [{ id: "codex-old-1", bytes: 2048 }],
+            deletedArchives: [],
+            deletedCaches: [{ name: "update_cache.json", bytes: 512 }],
+            freedBytes: 2560,
+            skipped: [],
+            summaryAfter: {
+              jobs: [{ id: "codex-prot-1", status: "running", bytes: 100, protected: true, protectReason: "active" }],
+              archives: [],
+              caches: [],
+              totals: { jobsBytes: 100, jobsCount: 1, archivesBytes: 0, archivesCount: 0, cachesBytes: 0, cachesCount: 0, totalBytes: 100 }
+            }
+          }
+        };
+      }
+      return { structuredContent: {} };
+    }
+  };
+
+  const ctrl = createSettingsController({ app: mockApp, onRender: () => {}, setTimer: (fn) => { fn(); return 1; }, clearTimer: () => {} });
+  await ctrl.loadSettings();
+
+  // First updateAppearance fails -> sets error state cleanly
+  await ctrl.updateAppearance({ surfaceMaterial: "liquid-glass" });
+  assert.ok(ctrl.state.saveError);
+  assert.equal(savedSettings.appearance.surfaceMaterial, "matte");
+
+  // Retry via updateAppearance coalesces & recovers cleanly through enqueuePatch
+  await ctrl.updateAppearance({ palette: "mauve" });
+  assert.equal(ctrl.state.saveError, null);
+  assert.equal(savedSettings.appearance.palette, "mauve");
+  assert.equal(savedSettings.appearance.surfaceMaterial, "liquid-glass");
+
+  // Updater 2-step confirmation: applyUpdate without arming MUST NOT call action:"apply"
+  await ctrl.checkUpdate({ force: true });
+  assert.equal(ctrl.state.updateConfirmArmed, false);
+  await ctrl.applyUpdate();
+  assert.equal(toolCalls.some((c) => c.name === "workflow_app_update" && c.args.action === "apply"), false);
+  assert.equal(ctrl.state.updateConfirmArmed, true);
+  await ctrl.applyUpdate();
+  assert.equal(toolCalls.some((c) => c.name === "workflow_app_update" && c.args.action === "apply" && c.args.targetVersion === "3.0.0"), true);
+  assert.equal(ctrl.state.updateResult?.ok, true);
+
+  // Storage 2-step confirmation: scan -> dryRun preview -> execute
+  await ctrl.scanStorage();
+  assert.equal(ctrl.state.storageScan?.totals?.totalBytes, 2660);
+  await ctrl.previewStorageClean({ policy: { clearCaches: true } });
+  assert.equal(ctrl.state.storageConfirmPending?.preview?.dryRun, true);
+  assert.equal(toolCalls.some((c) => c.name === "workflow_app_storage" && c.args.dryRun === false), false);
+  await ctrl.executeStorageClean();
+  assert.equal(toolCalls.some((c) => c.name === "workflow_app_storage" && c.args.dryRun === false), true);
+  assert.equal(ctrl.state.storageScan?.totals?.totalBytes, 100);
+
+  // Successful recoverUpdate refreshes BOTH settings snapshot and update status
+  const getSettingsBeforeRecover = toolCalls.filter((c) => c.name === "workflow_app_get_settings").length;
+  await ctrl.recoverUpdate(); // arm
+  await ctrl.recoverUpdate(); // execute
+  const getSettingsAfterRecover = toolCalls.filter((c) => c.name === "workflow_app_get_settings").length;
+  assert.equal(
+    getSettingsAfterRecover > getSettingsBeforeRecover,
+    true,
+    "successful recoverUpdate must refresh settings snapshot via workflow_app_get_settings"
+  );
+
+  ctrl.dispose();
+});
+
+test("v3.0.0 Sidecar renderer syncs appearance attributes, dot-matrix stage banner, topo backdrop, and pixel-mosaic tails", async () => {
+  const prevDoc = globalThis.document;
+  const mockDoc = createMockDocument();
+  const attrs = {};
+  mockDoc.documentElement = {
+    dataset: {},
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k] ?? null; },
+    style: { colorScheme: "" }
+  };
+  globalThis.document = mockDoc;
+  try {
+    const convId = "11111111-1111-4111-8111-111111111111";
+    const snap = makeSnapshot({ convId, etag: "v3-etag-1" });
+    snap.appearance = { surfaceMaterial: "liquid-glass", backgroundEffect: "topo-contour", palette: "mauve" };
+    snap.workflow.stepNumber = 5;
+    snap.workflow.isRunning = true;
+    snap.liveAudit = {
+      key: "code:1",
+      runId: "run-v3-1",
+      mode: "code",
+      round: 1,
+      status: "running",
+      modelLabel: "gpt-6.2-sol",
+      provider: "openai",
+      startedAt: Date.now() - 5000,
+      canCancel: true
+    };
+    const rootEl = mockDoc.createElement("div");
+    let renderFn = () => {};
+    const ctrl = createPanelController({
+      transport: {
+        getConversationId: () => convId,
+        fetchSnapshot: async () => snap,
+        fetchAgentDetail: async () => null,
+        cancelAudit: async () => ({ ok: true }),
+        canOpenConversation: () => false,
+        openConversation: () => {},
+        openAuxPaneFile: () => {}
+      },
+      onRender: () => renderFn(),
+      setTimer: () => 1,
+      clearTimer: () => {}
+    });
+    renderFn = createPanelRenderer({ rootEl, controller: ctrl, doc: mockDoc });
+    await ctrl.refreshSnapshot({ force: true });
+
+    assert.equal(attrs["data-surface"], "liquid-glass");
+    assert.equal(attrs["data-bg-effect"], "topo-contour");
+    assert.equal(attrs["data-palette"], "mauve");
+    assert.ok(rootEl.querySelector(".omt-topo-bg"), "topo backdrop must render when backgroundEffect === topo-contour");
+    const banner = rootEl.querySelector(".stage-dotmatrix");
+    assert.ok(banner, "dot-matrix stage banner must render");
+    assert.equal(banner.getAttribute("aria-label"), "工作流阶段 STEP 5/6");
+    const liveTail = rootEl.querySelector(".live-audit-banner")?.querySelector(".omt-pixel-tail");
+    assert.ok(liveTail, "live audit banner must render pixel-mosaic tail");
+    assert.equal(
+      liveTail.getAttribute("preserveAspectRatio"),
+      "xMaxYMin meet",
+      "pixel-mosaic tail must use meet scaling pinned top-right so tall cards never blow up pixel squares"
+    );
+    const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const sideCss = fs.readFileSync(path.join(pluginRoot, "mcp", "ui", "styles.css"), "utf8");
+    const ctrlCss = fs.readFileSync(path.join(pluginRoot, "mcp", "ui", "settings.css"), "utf8");
+    assert.match(sideCss, /\.omt-pixel-tail\s*\{[^}]*max-height:\s*68px;/);
+    assert.match(ctrlCss, /\.omt-pixel-tail\s*\{[^}]*max-height:\s*68px;/);
+    ctrl.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });
 
 

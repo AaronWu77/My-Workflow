@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,17 +12,40 @@ import {
   EXPECTED_MCP_TOOL_COUNT,
   applyLocalActivation,
   applySyncBundle,
+  assertNoActiveJobsUnderAdmissionLock,
   buildPluginBundle,
   collectPluginFiles,
   detectRunningMcpPids,
   detectRunningSidecarPids,
+  hashExternalState,
+  hashFileState,
   isExcludedRelPath,
   provisionStagedNodeModules,
   readConfigSnapshot,
   recoverInterruptedTransaction,
+  resolvePluginTxPaths,
+  rollbackGitUpdateTransaction,
   rollbackTransaction,
-  verifySidecarBundle
+  snapshotExternalState,
+  verifySidecarBundle,
+  withCanonicalLocks
 } from "../scripts/lib/remote-sync-core.mjs";
+import { acquireLock, releaseDirLockIfOwned } from "../scripts/lib/file-lock.mjs";
+import { runGitUpdateWorker } from "../scripts/lib/git-update-worker.mjs";
+import { createJob, paths as jobPaths } from "../scripts/lib/jobs.mjs";
+import {
+  UPDATE_CACHE_FILE,
+  UPDATE_CACHE_TTL_MS,
+  applyReleaseUpdate,
+  assertNoSymlinksInTree,
+  auditTarListing,
+  canonicalizeGitHubRepo,
+  checkForUpdate,
+  parseChecksumsFile,
+  resolveUpdateTarget,
+  validateAllowedHttpsUrl,
+  verifyTarballChecksum
+} from "../scripts/lib/updater.mjs";
 import {
   parsePrivacyArgs,
   scanDirectory,
@@ -351,7 +375,7 @@ test("collectSyncFiles excludes sensitive files, rejects stale UI bundles, and r
   const noticesText = Buffer.from(noticesFile.base64, "base64").toString("utf8");
   assert.ok(noticesText.includes("@lobehub/icons-static-svg@1.107.0"));
   assert.ok(noticesText.includes("Copyright (c) 2023 LobeHub"));
-  assert.equal(realPayload.version, "2.5.1");
+  assert.equal(realPayload.version, "3.0.0");
   assert.equal(realPayload.files.some((f) => f.path === "sidecars/workflow_panel/sidecar.json"), true);
   assert.equal(realPayload.files.some((f) => f.path === "sidecars/workflow_panel/main.mjs"), true);
   assert.equal(realPayload.files.some((f) => f.path === "sidecars/workflow_panel/server-core.mjs"), true);
@@ -1841,8 +1865,8 @@ test("v2.1.0 detectRunningMcpPids (read-only) and sync-remote stderr restart not
   assert.match(cli.stderr, /Restart Antigravity/i);
 });
 
-test("v2.4.0 sync: EXPECTED_MCP_TOOL_COUNT=12, sidecar post-swap verification & rollback, detectRunningSidecarPids, and reloadRequired", async (t) => {
-  assert.equal(EXPECTED_MCP_TOOL_COUNT, 12);
+test("v3.0.0 sync: EXPECTED_MCP_TOOL_COUNT=14, sidecar post-swap verification & rollback, detectRunningSidecarPids, and reloadRequired", async (t) => {
+  assert.equal(EXPECTED_MCP_TOOL_COUNT, 14);
 
   // 1. detectRunningSidecarPids matches absolute AND manifest-relative ("node main.mjs") sidecar processes on POSIX,
   // returns [] on win32, and returns null explicitly when ps enumeration fails
@@ -2094,10 +2118,10 @@ test("v2.5.0 verifySidecarBundle enforces expectedVersion, panel.html version li
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   const lock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package-lock.json"), "utf8"));
   const plugin = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "plugin.json"), "utf8"));
-  assert.equal(pkg.version, "2.5.1");
-  assert.equal(lock.version, "2.5.1");
-  assert.equal(lock.packages[""].version, "2.5.1");
-  assert.equal(plugin.version, "2.5.1");
+  assert.equal(pkg.version, "3.0.0");
+  assert.equal(lock.version, "3.0.0");
+  assert.equal(lock.packages[""].version, "3.0.0");
+  assert.equal(plugin.version, "3.0.0");
 
   const validDir = makeTempDir("mw-v25-verify-");
   t.after(() => fs.rmSync(validDir, { recursive: true, force: true }));
@@ -2207,7 +2231,7 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
   const { PANEL_VERSION, createSidecarHandlers } = await import(
     pathToFileURL(path.join(REPO_ROOT, "sidecars", "workflow_panel", "server-core.mjs")).href
   );
-  assert.equal(PANEL_VERSION, "2.5.1");
+  assert.equal(PANEL_VERSION, "3.0.0");
 
   const brainRoot = makeTempDir("mw-v25-sc-brain-");
   const jobsRoot = makeTempDir("mw-v25-sc-jobs-");
@@ -2240,13 +2264,13 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
 
   const assertBaseHeaders = (res) => {
     assert.equal(res.headers["Cache-Control"], "no-store");
-    assert.equal(res.headers["X-My-Workflow-Version"], "2.5.1");
+    assert.equal(res.headers["X-My-Workflow-Version"], "3.0.0");
   };
 
   // No conversationId
   const emptyRes = handlers.handleSnapshot({});
   assert.equal(emptyRes.status, 200);
-  assert.equal(emptyRes.body.serverVersion, "2.5.1");
+  assert.equal(emptyRes.body.serverVersion, "3.0.0");
   assertBaseHeaders(emptyRes);
 
   // Weak/quoted ETag stripped + unchanged + notModified=1 -> 304 empty body
@@ -2257,7 +2281,7 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
     notModified: "1"
   });
   assert.equal(lastSnapArgs.etag, "abc123");
-  assert.equal(lastSnapArgs.versionTag, "2.5.1");
+  assert.equal(lastSnapArgs.versionTag, "3.0.0");
   assert.equal(notModRes.status, 304);
   assert.equal(notModRes.body, null);
   assert.equal(notModRes.headers.ETag, '"abc123"');
@@ -2271,7 +2295,7 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
   assert.equal(lastSnapArgs.etag, "abc123");
   assert.equal(compatRes.status, 200);
   assert.equal(compatRes.body.unchanged, true);
-  assert.equal(compatRes.body.serverVersion, "2.5.1");
+  assert.equal(compatRes.body.serverVersion, "3.0.0");
   assert.equal(compatRes.headers.ETag, '"abc123"');
   assertBaseHeaders(compatRes);
 
@@ -2597,7 +2621,7 @@ function createInstallablePluginFixture(
 
 test("shared collector supports checkFreshMtime toggle, includes installer/privacy scripts, and rejects symlinked dist", (t) => {
   const realBundle = buildPluginBundle(REPO_ROOT, { checkFreshMtime: false });
-  assert.equal(realBundle.version, "2.5.1");
+  assert.equal(realBundle.version, "3.0.0");
   const realPaths = new Set(realBundle.files.map((f) => f.path));
   assert.equal(realPaths.has("scripts/install.mjs"), true);
   assert.equal(realPaths.has("scripts/check-privacy.mjs"), true);
@@ -2728,7 +2752,7 @@ test("readConfigSnapshot rejects blank/corrupt config.json and applySyncBundle e
   assert.equal(skippedRes.pluginEnabled, false);
 });
 
-test("recoverInterruptedTransaction handles npm_swap across uncommitted, pre-rename, and committed phases", (t) => {
+test("recoverInterruptedTransaction handles npm_swap across uncommitted, pre-rename, and committed phases", async (t) => {
   const root = makeTempDir("mw-npm-recover-");
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -2770,7 +2794,7 @@ test("recoverInterruptedTransaction handles npm_swap across uncommitted, pre-ren
         configMode: 0o600
       })
     );
-    recoverInterruptedTransaction({ ...d, backupDir: path.join(d.pluginsDir, ".my-workflow.backup") });
+    await recoverInterruptedTransaction({ ...d, backupDir: path.join(d.pluginsDir, ".my-workflow.backup") });
     assert.equal(fs.readFileSync(path.join(d.liveModulesDir, "marker.txt"), "utf8"), "old-good");
     assert.equal(fs.readFileSync(d.configPath, "utf8"), prevRaw);
     assert.equal(fs.existsSync(d.backupModulesDir), false);
@@ -2799,7 +2823,7 @@ test("recoverInterruptedTransaction handles npm_swap across uncommitted, pre-ren
         configMode: 0o600
       })
     );
-    recoverInterruptedTransaction({ ...d, backupDir: path.join(d.pluginsDir, ".my-workflow.backup") });
+    await recoverInterruptedTransaction({ ...d, backupDir: path.join(d.pluginsDir, ".my-workflow.backup") });
     assert.equal(fs.readFileSync(path.join(d.liveModulesDir, "marker.txt"), "utf8"), "intact");
     assert.equal(fs.existsSync(d.stagingModulesDir), false);
     assert.equal(fs.existsSync(d.txPath), false);
@@ -2826,7 +2850,7 @@ test("recoverInterruptedTransaction handles npm_swap across uncommitted, pre-ren
         configMode: 0o600
       })
     );
-    recoverInterruptedTransaction({ ...d, backupDir: path.join(d.pluginsDir, ".my-workflow.backup") });
+    await recoverInterruptedTransaction({ ...d, backupDir: path.join(d.pluginsDir, ".my-workflow.backup") });
     assert.equal(fs.existsSync(d.liveModulesDir), false);
     assert.equal(fs.existsSync(d.configPath), false);
     assert.equal(fs.existsSync(d.txPath), false);
@@ -2851,7 +2875,7 @@ test("recoverInterruptedTransaction handles npm_swap across uncommitted, pre-ren
         backupModulesDir: d.backupModulesDir
       })
     );
-    recoverInterruptedTransaction({ ...d, backupDir: path.join(d.pluginsDir, ".my-workflow.backup") });
+    await recoverInterruptedTransaction({ ...d, backupDir: path.join(d.pluginsDir, ".my-workflow.backup") });
     assert.equal(fs.readFileSync(path.join(d.liveModulesDir, "marker.txt"), "utf8"), "new-good");
     assert.equal(fs.readFileSync(d.configPath, "utf8"), newRaw);
     assert.equal(fs.existsSync(d.backupModulesDir), false);
@@ -2863,7 +2887,7 @@ test("recoverInterruptedTransaction handles npm_swap across uncommitted, pre-ren
   {
     const d = setupDirs("bad-kind");
     fs.writeFileSync(d.txPath, JSON.stringify({ kind: "mystery", phase: "swapping" }));
-    assert.throws(
+    await assert.rejects(
       () => recoverInterruptedTransaction({ ...d, backupDir: path.join(d.pluginsDir, ".my-workflow.backup") }),
       /Unknown interrupted transaction kind/
     );
@@ -2875,7 +2899,7 @@ test("recoverInterruptedTransaction handles npm_swap across uncommitted, pre-ren
       d.txPath,
       JSON.stringify({ kind: "npm_swap", phase: "swapping", liveModulesDir: d.liveModulesDir, stagingModulesDir: d.stagingModulesDir })
     );
-    assert.throws(
+    await assert.rejects(
       () => recoverInterruptedTransaction({ ...d, backupDir: path.join(d.pluginsDir, ".my-workflow.backup") }),
       /Invalid npm_swap transaction journal.*backupModulesDir/
     );
@@ -2897,7 +2921,7 @@ test("recoverInterruptedTransaction handles npm_swap across uncommitted, pre-ren
         configExisted: true
       })
     );
-    assert.throws(
+    await assert.rejects(
       () => recoverInterruptedTransaction({ ...d, backupDir: path.join(d.pluginsDir, ".my-workflow.backup") }),
       /Invalid npm_swap transaction journal.*prevConfigRaw/
     );
@@ -3330,4 +3354,1001 @@ test("check-privacy.mjs supports --dir and --git-tracked modes with generic rule
   assert.equal(trackedFail.ok, false);
   assert.equal(trackedFail.findings[0].file, "untracked.txt");
   assert.equal(trackedFail.findings[0].rule, "rfc1918-ipv4");
+});
+
+// =============================================================================
+// v3.0.0 Updater Transaction, Recovery Conflict, Admission Lock & Isolation Tests
+// =============================================================================
+
+function initGitPluginRepo(repoDir, { version = "2.5.1", remoteUrl = "https://github.com/AaronWu77/My-Workflow.git", writeDataSettings = false } = {}) {
+  fs.mkdirSync(repoDir, { recursive: true });
+  createInstallablePluginFixture(repoDir, { version });
+  // createPluginFixture writes a fake .git marker; remove it before real git init.
+  fs.rmSync(path.join(repoDir, ".git"), { recursive: true, force: true });
+  const git = (args) => {
+    const res = spawnSync("git", args, { cwd: repoDir, encoding: "utf8", windowsHide: true });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
+    return String(res.stdout || "").trim();
+  };
+  git(["init"]);
+  git(["symbolic-ref", "HEAD", "refs/heads/main"]);
+  git(["config", "user.email", "test@example.com"]);
+  git(["config", "user.name", "Test User"]);
+  git(["remote", "add", "origin", remoteUrl]);
+  fs.writeFileSync(path.join(repoDir, ".gitignore"), "node_modules/\ndata/\nrules/*.local.md\n");
+  // Copy minimal real scripts/lib modules needed by git-update-worker isolated module graph
+  const dstLib = path.join(repoDir, "scripts", "lib");
+  fs.mkdirSync(dstLib, { recursive: true });
+  for (const modName of [
+    "file-lock.mjs",
+    "model-capabilities.mjs",
+    "runtime-settings.mjs",
+    "providers.mjs",
+    "settings.mjs",
+    "jobs.mjs",
+    "win-job.mjs",
+    "codex.mjs",
+    "transport.mjs",
+    "remote-sync-core.mjs"
+  ]) {
+    fs.copyFileSync(path.join(REPO_ROOT, "scripts", "lib", modName), path.join(dstLib, modName));
+  }
+  if (writeDataSettings) {
+    fs.mkdirSync(path.join(repoDir, "data"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "data", "settings.json"), JSON.stringify(DEFAULT_WORKFLOW_SETTINGS, null, 2) + "\n");
+  } else {
+    fs.rmSync(path.join(repoDir, "data", "settings.json"), { force: true });
+  }
+  git(["add", "-A"]);
+  git(["commit", "-m", `release v${version}`]);
+  return { sha: git(["rev-parse", "HEAD"]), git };
+}
+
+function makeFakeReleaseFetch({ tagName = "v3.0.0", releaseCommitSha, tarballBytes = null, checksumsText = null, releaseUrl = null, tarballUrl = null, checksumsUrl = null }) {
+  const version = tagName.replace(/^v/, "");
+  const tbName = `my-workflow-v${version}.tar.gz`;
+  const effectiveTbUrl = tarballUrl || `https://release-assets.githubusercontent.com/AaronWu77/My-Workflow/${tbName}`;
+  const effectiveSumUrl = checksumsUrl || "https://release-assets.githubusercontent.com/AaronWu77/My-Workflow/SHA256SUMS.txt";
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (url.endsWith("/releases/latest")) {
+      return new Response(
+        JSON.stringify({
+          tag_name: tagName,
+          html_url: releaseUrl || `https://github.com/AaronWu77/My-Workflow/releases/tag/${tagName}`,
+          published_at: "2026-12-22T00:00:00Z",
+          body: "v3.0.0 release notes",
+          assets: [
+            ...(tarballBytes !== null || tarballUrl ? [{ name: tbName, browser_download_url: effectiveTbUrl }] : []),
+            ...(checksumsText !== null || checksumsUrl ? [{ name: "SHA256SUMS.txt", browser_download_url: effectiveSumUrl }] : [])
+          ]
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (url.includes("/git/ref/tags/")) {
+      return new Response(
+        JSON.stringify({ object: { type: "commit", sha: releaseCommitSha } }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (url === effectiveSumUrl && checksumsText !== null) {
+      return new Response(checksumsText, { status: 200, headers: { "content-type": "text/plain" } });
+    }
+    if (url === effectiveTbUrl && tarballBytes !== null) {
+      return new Response(tarballBytes, { status: 200, headers: { "content-type": "application/gzip" } });
+    }
+    return new Response("not found", { status: 404 });
+  };
+  return { fetchImpl, calls, tbName };
+}
+
+test("v3.0.0 updater helpers: canonical GitHub remote, host allowlist, SHA-256 mismatch, and tar traversal/symlink audit", (t) => {
+  assert.equal(canonicalizeGitHubRepo("https://github.com/AaronWu77/My-Workflow.git"), "AaronWu77/My-Workflow");
+  assert.equal(canonicalizeGitHubRepo("git@github.com:AaronWu77/My-Workflow.git"), "AaronWu77/My-Workflow");
+  assert.equal(canonicalizeGitHubRepo("ssh://git@github.com/AaronWu77/My-Workflow"), "AaronWu77/My-Workflow");
+  assert.equal(canonicalizeGitHubRepo("https://evil.example/AaronWu77/My-Workflow.git"), null);
+  assert.equal(canonicalizeGitHubRepo("https://user:pass@github.com/AaronWu77/My-Workflow.git"), null);
+  assert.equal(canonicalizeGitHubRepo("https://github.com/AaronWu77/My-Workflow.git?ref=x"), null);
+
+  assert.equal(
+    validateAllowedHttpsUrl("https://objects.githubusercontent.com/assets/release.tar.gz"),
+    "https://objects.githubusercontent.com/assets/release.tar.gz"
+  );
+  assert.throws(() => validateAllowedHttpsUrl("http://github.com/a/b"), (e) => e.code === "DISALLOWED_DOWNLOAD_HOST");
+  assert.throws(() => validateAllowedHttpsUrl("https://evil.example/file.tar.gz"), (e) => e.code === "DISALLOWED_DOWNLOAD_HOST");
+  assert.throws(() => validateAllowedHttpsUrl("https://tok@github.com/a/b"), (e) => e.code === "DISALLOWED_DOWNLOAD_HOST");
+
+  const payload = Buffer.from("release-bytes");
+  const goodHash = crypto.createHash("sha256").update(payload).digest("hex");
+  const sumMap = parseChecksumsFile(`${goodHash} *my-workflow-v3.0.0.tar.gz\n`);
+  assert.equal(sumMap.get("my-workflow-v3.0.0.tar.gz"), goodHash);
+  verifyTarballChecksum(payload, goodHash);
+  assert.throws(
+    () => verifyTarballChecksum(payload, "0".repeat(64)),
+    (e) => e.code === "CHECKSUM_MISMATCH"
+  );
+
+  // Tar audit rejects traversal, absolute paths, Windows drives, backslashes, symlinks, and device nodes
+  auditTarListing("-rw-r--r-- 0 0 10 Jan 1 plugin.json\n", "plugin.json\n");
+  assert.throws(() => auditTarListing("lrwxrwxrwx 0 0 0 Jan 1 link -> /etc/passwd\n", "link\n"), (e) => e.code === "UNSAFE_TAR_ENTRY");
+  assert.throws(() => auditTarListing("-rw-r--r-- 0 0 1 Jan 1 a\n", "../escape.txt\n"), (e) => e.code === "UNSAFE_TAR_ENTRY");
+  assert.throws(() => auditTarListing("-rw-r--r-- 0 0 1 Jan 1 a\n", "/etc/passwd\n"), (e) => e.code === "UNSAFE_TAR_ENTRY");
+  assert.throws(() => auditTarListing("-rw-r--r-- 0 0 1 Jan 1 a\n", "C:/Windows/win.ini\n"), (e) => e.code === "UNSAFE_TAR_ENTRY");
+  assert.throws(() => auditTarListing("-rw-r--r-- 0 0 1 Jan 1 a\n", "dir\\evil.txt\n"), (e) => e.code === "UNSAFE_TAR_ENTRY");
+
+  const symRoot = makeTempDir("mw-tar-sym-");
+  t.after(() => fs.rmSync(symRoot, { recursive: true, force: true }));
+  const realFile = path.join(symRoot, "real.txt");
+  fs.writeFileSync(realFile, "ok");
+  try {
+    fs.symlinkSync(realFile, path.join(symRoot, "sym.txt"));
+    assert.throws(() => assertNoSymlinksInTree(symRoot), (e) => e.code === "UNSAFE_TAR_ENTRY");
+  } catch (err) {
+    if (err?.code !== "EPERM") throw err;
+  }
+});
+
+test("v3.0.0 updater checkForUpdate: remote-only cache, live local blockers, and --config-dir target isolation", async (t) => {
+  const root = makeTempDir("mw-upd-cache-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { storeDir, workflowSettingsPath, codexHome, brainRoot } = isolateRuntimeEnv(t, root);
+  const ctx = { codexHome, storeDir, workflowSettingsPath, brainRoot };
+
+  const cfgA = path.join(root, "cfg-a");
+  const cfgB = path.join(root, "cfg-b");
+  createInstallablePluginFixture(path.join(cfgA, "plugins", "my-workflow"), { version: "2.5.1" });
+  createInstallablePluginFixture(path.join(cfgB, "plugins", "my-workflow"), { version: "3.0.0" });
+  // Remove dummy .git marker written by createPluginFixture so these simulate Mode A tarball installs
+  fs.rmSync(path.join(cfgA, "plugins", "my-workflow", ".git"), { recursive: true, force: true });
+  fs.rmSync(path.join(cfgB, "plugins", "my-workflow", ".git"), { recursive: true, force: true });
+
+  assert.equal(resolveUpdateTarget({ configDir: cfgA }).targetDir, path.join(cfgA, "plugins", "my-workflow"));
+
+  const sha = "a".repeat(40);
+  const { fetchImpl, calls } = makeFakeReleaseFetch({
+    tagName: "v3.0.0",
+    releaseCommitSha: sha,
+    tarballBytes: Buffer.from("tar"),
+    checksumsText: `${"b".repeat(64)}  my-workflow-v3.0.0.tar.gz\n`
+  });
+
+  const baseNow = Date.parse("2026-12-22T01:00:00.000Z");
+  const first = await checkForUpdate({ ctx, configDir: cfgA, fetchImpl, nowMs: baseNow });
+  assert.equal(first.ok, true);
+  assert.equal(first.fromCache, false);
+  assert.equal(first.currentVersion, "2.5.1");
+  assert.equal(first.updateAvailable, true);
+  assert.equal(first.canApply, true, JSON.stringify({ blockCode: first.blockCode, blockMessage: first.blockMessage, activeJobIds: first.activeJobIds, installMode: first.installMode, tarballUrl: first.tarballUrl, checksumsUrl: first.checksumsUrl }));
+  assert.equal(calls.length, 2);
+
+  // Cache file MUST store only immutable remote release metadata (no local mutable fields)
+  const cachedJson = JSON.parse(fs.readFileSync(path.join(storeDir, UPDATE_CACHE_FILE), "utf8"));
+  assert.equal("currentVersion" in cachedJson, false);
+  assert.equal("activeJobIds" in cachedJson, false);
+  assert.equal("canApply" in cachedJson, false);
+  assert.equal("installed" in cachedJson, false);
+  assert.equal(cachedJson.latestVersion, "3.0.0");
+
+  // Re-check within TTL against cfgB reuses remote cache but recomputes local version (already up to date)
+  const second = await checkForUpdate({ ctx, configDir: cfgB, fetchImpl, nowMs: baseNow + 60_000 });
+  assert.equal(second.fromCache, true);
+  assert.equal(second.currentVersion, "3.0.0");
+  assert.equal(second.updateAvailable, false);
+  assert.equal(second.canApply, false);
+  assert.equal(second.blockCode, "ALREADY_UP_TO_DATE");
+  assert.equal(calls.length, 2);
+
+  // Creating an active job blocks cfgA immediately even while reading the cached remote metadata
+  const activeJob = createJob(
+    { id: "codex-active-upd-1", status: "running", pid: process.pid, kind: "audit", cwd: cfgA },
+    ctx
+  );
+  const blocked = await checkForUpdate({ ctx, configDir: cfgA, fetchImpl, nowMs: baseNow + 120_000 });
+  assert.equal(blocked.fromCache, true);
+  assert.equal(blocked.canApply, false);
+  assert.equal(blocked.blockCode, "ACTIVE_JOBS_RUNNING");
+  assert.deepEqual(blocked.activeJobIds, [activeJob.id]);
+  assert.equal(calls.length, 2);
+
+  // Expired TTL refreshes remote metadata
+  const afterTtl = await checkForUpdate({
+    ctx,
+    configDir: cfgA,
+    fetchImpl,
+    nowMs: baseNow + UPDATE_CACHE_TTL_MS + 1
+  });
+  assert.equal(afterTtl.fromCache, false);
+  assert.equal(calls.length, 4);
+});
+
+test("v3.0.0 git_update recovery: active-job guard, GIT_RECOVERY_CONFLICT (git/external/unrelated provider.tx), owned provider.tx, !externalMutated skip, and intermediate migration rollback", async (t) => {
+  const root = makeTempDir("mw-git-rec-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { storeDir, workflowSettingsPath, codexHome, brainRoot } = isolateRuntimeEnv(t, root);
+  const ctx = { codexHome, storeDir, workflowSettingsPath, brainRoot };
+
+  const makeTxEnv = (name) => {
+    const configDir = path.join(root, name);
+    const txPaths = resolvePluginTxPaths(configDir);
+    const localStore = path.join(root, `${name}-store`);
+    const localWfSettings = path.join(root, `${name}-wf`, "settings.json");
+    fs.mkdirSync(txPaths.txDir, { recursive: true });
+    fs.mkdirSync(txPaths.extBackupDir, { recursive: true });
+    fs.mkdirSync(localStore, { recursive: true });
+    fs.mkdirSync(path.dirname(localWfSettings), { recursive: true });
+    const repo = initGitPluginRepo(txPaths.livePluginDir, { version: "2.5.1" });
+    const prevSha = repo.sha;
+    fs.writeFileSync(path.join(txPaths.livePluginDir, "plugin.json"), JSON.stringify({ name: "my-workflow", version: "3.0.0" }) + "\n");
+    repo.git(["add", "plugin.json"]);
+    repo.git(["commit", "-m", "v3.0.0"]);
+    const targetSha = repo.git(["rev-parse", "HEAD"]);
+    const cfgPath = txPaths.configPath;
+    fs.writeFileSync(cfgPath, JSON.stringify({ plugins: { "my-workflow": { enabled: true } } }, null, 2) + "\n");
+    const origCfg = fs.readFileSync(cfgPath, "utf8");
+    const origWf = JSON.stringify({ ...DEFAULT_WORKFLOW_SETTINGS, updatedAt: "2026-12-20T00:00:00.000Z" }, null, 2) + "\n";
+    const origProv = JSON.stringify({ version: 2, defaultProvider: "chatgpt", providers: [] }, null, 2) + "\n";
+    const origRt = JSON.stringify({ version: 1, model: "gpt-6.2-sol" }, null, 2) + "\n";
+    fs.writeFileSync(localWfSettings, origWf);
+    fs.writeFileSync(path.join(localStore, "providers.json"), origProv);
+    fs.writeFileSync(path.join(localStore, "settings.json"), origRt);
+    const existedFlags = snapshotExternalState(txPaths.extBackupDir, {
+      workflowSettingsPath: localWfSettings,
+      storeDir: localStore
+    });
+    const preHashes = hashExternalState({ workflowSettingsPath: localWfSettings, storeDir: localStore });
+    const tx = {
+      kind: "git_update",
+      txId: `tx-${name}`,
+      phase: "verifying",
+      externalMutated: false,
+      configMutated: false,
+      preHashes,
+      expectedPostHashes: null,
+      repoDir: txPaths.livePluginDir,
+      prevSha,
+      targetSha,
+      targetVersion: "3.0.0",
+      liveModulesDir: path.join(txPaths.livePluginDir, "node_modules"),
+      stagingModulesDir: txPaths.npmStagingDir,
+      backupModulesDir: txPaths.npmBackupDir,
+      hadLiveModules: false,
+      extBackupDir: txPaths.extBackupDir,
+      storeDir: localStore,
+      workflowSettingsPath: localWfSettings,
+      isolatedModDir: null,
+      ...existedFlags
+    };
+    return { configDir, txPaths, repo, prevSha, targetSha, localStore, localWfSettings, origCfg, origWf, origProv, origRt, tx };
+  };
+
+  // 1. Universal active-job guard runs BEFORE touching Git, external state, or tx.json
+  {
+    const env = makeTxEnv("guard");
+    const activeJobDir = path.join(env.localStore, "jobs", "codex-active-recover-1");
+    fs.mkdirSync(activeJobDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(activeJobDir, "meta.json"),
+      JSON.stringify({ id: "codex-active-recover-1", status: "running", pid: process.pid, ownerPid: process.pid }) + "\n"
+    );
+    fs.writeFileSync(env.txPaths.txPath, JSON.stringify(env.tx, null, 2) + "\n");
+    let gitCalled = false;
+    await assert.rejects(
+      () =>
+        recoverInterruptedTransaction({
+          configDir: env.configDir,
+          txDir: env.txPaths.txDir,
+          configPath: env.txPaths.configPath,
+          livePluginDir: env.txPaths.livePluginDir,
+          backupDir: env.txPaths.backupDir,
+          extBackupDir: env.txPaths.extBackupDir,
+          txPath: env.txPaths.txPath,
+          storeDir: env.localStore,
+          gitRunner: () => {
+            gitCalled = true;
+            return { status: 0, stdout: "" };
+          }
+        }),
+      (e) => e.code === "ACTIVE_JOBS_RUNNING"
+    );
+    assert.equal(gitCalled, false);
+    assert.equal(fs.existsSync(env.txPaths.txPath), true);
+    assert.equal(env.repo.git(["rev-parse", "HEAD"]), env.targetSha);
+  }
+
+  // 2. !tx.externalMutated skips external restore so post-crash settings/provider edits survive rollback
+  {
+    const env = makeTxEnv("skip-ext");
+    const postCrashWf = JSON.stringify({ ...DEFAULT_WORKFLOW_SETTINGS, updatedAt: "2026-12-22T09:00:00.000Z" }, null, 2) + "\n";
+    fs.writeFileSync(env.localWfSettings, postCrashWf);
+    fs.writeFileSync(env.txPaths.txPath, JSON.stringify(env.tx, null, 2) + "\n");
+    await recoverInterruptedTransaction({
+      configDir: env.configDir,
+      txDir: env.txPaths.txDir,
+      configPath: env.txPaths.configPath,
+      livePluginDir: env.txPaths.livePluginDir,
+      backupDir: env.txPaths.backupDir,
+      extBackupDir: env.txPaths.extBackupDir,
+      txPath: env.txPaths.txPath,
+      storeDir: env.localStore
+    });
+    assert.equal(env.repo.git(["rev-parse", "HEAD"]), env.prevSha);
+    assert.equal(fs.readFileSync(env.localWfSettings, "utf8"), postCrashWf);
+    assert.equal(fs.readFileSync(env.txPaths.configPath, "utf8"), env.origCfg);
+    assert.equal(fs.existsSync(env.txPaths.txPath), false);
+  }
+
+  // 3. Post-crash dirty Git edit (unstaged first tracked file + nested untracked dir) triggers GIT_RECOVERY_CONFLICT
+  // and preserves BOTH live-git edits and pre-update backups cleanly via NUL-delimited -z -uall status
+  {
+    const env = makeTxEnv("git-dirty");
+    const dirtyPluginJson = JSON.stringify({ name: "my-workflow", version: "3.0.0-user-edit" }) + "\n";
+    fs.writeFileSync(path.join(env.txPaths.livePluginDir, "plugin.json"), dirtyPluginJson);
+    fs.writeFileSync(path.join(env.txPaths.livePluginDir, "..notes.md"), "leading-double-dot-file\n");
+    fs.mkdirSync(path.join(env.txPaths.livePluginDir, "untracked-dir", "nested"), { recursive: true });
+    fs.writeFileSync(path.join(env.txPaths.livePluginDir, "untracked-dir", "nested", "note.txt"), "keep-nested\n");
+    fs.writeFileSync(path.join(env.txPaths.livePluginDir, "user-edit.txt"), "keep-me\n");
+    fs.writeFileSync(env.txPaths.txPath, JSON.stringify(env.tx, null, 2) + "\n");
+    let conflictErr = null;
+    try {
+      rollbackGitUpdateTransaction({
+        txPath: env.txPaths.txPath,
+        tx: env.tx,
+        configDir: env.configDir,
+        txDir: env.txPaths.txDir
+      });
+    } catch (err) {
+      conflictErr = err;
+    }
+    assert.equal(conflictErr?.code, "GIT_RECOVERY_CONFLICT");
+    assert.equal(fs.existsSync(conflictErr.conflictDir), true);
+    assert.equal(
+      fs.readFileSync(path.join(conflictErr.conflictDir, "live-git", "plugin.json"), "utf8"),
+      dirtyPluginJson,
+      "first unstaged tracked modification must not lose its first path character"
+    );
+    assert.equal(
+      fs.readFileSync(path.join(conflictErr.conflictDir, "live-git", "..notes.md"), "utf8"),
+      "leading-double-dot-file\n",
+      "valid filenames starting with two dots must be preserved in live-git conflict backup"
+    );
+    assert.equal(
+      fs.readFileSync(path.join(conflictErr.conflictDir, "live-git", "untracked-dir", "nested", "note.txt"), "utf8"),
+      "keep-nested\n",
+      "untracked files inside nested untracked directories must be preserved"
+    );
+    assert.equal(
+      fs.readFileSync(path.join(conflictErr.conflictDir, "live-git", "user-edit.txt"), "utf8"),
+      "keep-me\n"
+    );
+    assert.equal(
+      fs.readFileSync(path.join(conflictErr.conflictDir, "backup", "workflow-settings.json"), "utf8"),
+      env.origWf
+    );
+    assert.equal(fs.readFileSync(path.join(env.txPaths.livePluginDir, "user-edit.txt"), "utf8"), "keep-me\n");
+    assert.equal(env.repo.git(["rev-parse", "HEAD"]), env.targetSha);
+    assert.equal(fs.existsSync(env.txPaths.txPath), true);
+  }
+
+  // 3b. Opening Control Center (my_workflow_settings + workflow_app_get_settings) or calling providers/ensureMigrated
+  // while an interrupted update tx + update-owned provider.tx.json exist MUST NOT replay provider.tx.json or overwrite post-crash edits
+  {
+    const env = makeTxEnv("pending-tx-mcp-guard");
+    fs.rmSync(path.join(env.localStore, "providers.json"), { force: true });
+    const postCrashRuntime = JSON.stringify({ defaultModel: "gpt-6.2-sol", defaultEffort: "high" }, null, 2) + "\n";
+    const rtPath = path.join(env.localStore, "settings.json");
+    fs.writeFileSync(rtPath, postCrashRuntime);
+    const provTxPath = path.join(env.localStore, "provider.tx.json");
+    const ownedProvTx =
+      JSON.stringify({
+        version: 1,
+        phase: "applying",
+        ownerTxId: env.tx.txId,
+        nextRuntimeSettings: { defaultModel: "gpt-6.2-sol", defaultEffort: "low" }
+      }) + "\n";
+    fs.writeFileSync(provTxPath, ownedProvTx);
+    fs.writeFileSync(
+      env.txPaths.txPath,
+      JSON.stringify({ ...env.tx, externalMutated: true }, null, 2) + "\n"
+    );
+
+    const { ensureMigrated, saveSettings, capturePublicStateSnapshot } = await import("../scripts/lib/providers.mjs");
+    const guardBase = path.dirname(env.configDir);
+    const guardCtx = {
+      storeDir: env.localStore,
+      workflowSettingsPath: env.localWfSettings,
+      codexHome: path.join(guardBase, "codex"),
+      brainRoot: path.join(guardBase, "brain")
+    };
+    fs.mkdirSync(guardCtx.codexHome, { recursive: true });
+    fs.mkdirSync(guardCtx.brainRoot, { recursive: true });
+    await assert.rejects(() => ensureMigrated(guardCtx, { configDir: env.configDir }), (e) => e.code === "PENDING_UPDATE_TRANSACTION");
+    await assert.rejects(() => saveSettings({ defaultEffort: "medium" }, guardCtx), (e) => e.code === "PENDING_UPDATE_TRANSACTION");
+    await assert.rejects(() => capturePublicStateSnapshot(guardCtx), (e) => e.code === "PENDING_UPDATE_TRANSACTION");
+
+    const { createWorkflowServer } = await import("../mcp/server.mjs");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const mcp = createWorkflowServer({
+      storeDir: env.localStore,
+      workflowSettingsPath: env.localWfSettings,
+      codexHome: guardCtx.codexHome,
+      brainRoot: guardCtx.brainRoot,
+      configDir: env.configDir
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const mcpClient = new Client({ name: "pending-tx-guard-test", version: "1.0.0" });
+    await Promise.all([mcp.connect(serverTransport), mcpClient.connect(clientTransport)]);
+    t.after(() => Promise.all([mcpClient.close(), mcp.close()]));
+
+    const openRes = await mcpClient.callTool({ name: "my_workflow_settings", arguments: {} });
+    assert.equal(Boolean(openRes.isError), false, "opening Control Center must succeed so user can trigger update recovery");
+    const getRes = await mcpClient.callTool({ name: "workflow_app_get_settings", arguments: {} });
+    assert.equal(
+      Boolean(getRes.isError),
+      false,
+      `loading Control Center settings during pending tx must stay read-only: ${JSON.stringify(getRes)}`
+    );
+    assert.equal(
+      getRes.structuredContent?.codexCatalog?.defaultEffort,
+      "high",
+      "read-only settings snapshot during pending tx must display persisted disk effort (high), NOT pending provider.tx effort (low)"
+    );
+    assert.equal(fs.readFileSync(rtPath, "utf8"), postCrashRuntime, "opening Control Center must NOT overwrite post-crash runtime settings");
+    assert.equal(fs.existsSync(provTxPath), true, "opening Control Center must NOT replay or delete owned provider.tx.json");
+
+    // Even WITHOUT any provider.tx.json on disk, canonical .my-workflow-tx/.my-workflow.tx.json MUST block
+    // ensureMigrated & withProviderLocks (both via explicit configDir and auto-derived plugin data/settings.json layout)
+    fs.rmSync(provTxPath, { force: true });
+    await assert.rejects(() => ensureMigrated(guardCtx, { configDir: env.configDir }), (e) => e.code === "PENDING_UPDATE_TRANSACTION");
+    const realLayoutCtx = {
+      ...guardCtx,
+      workflowSettingsPath: path.join(env.txPaths.livePluginDir, "data", "settings.json")
+    };
+    await assert.rejects(() => ensureMigrated(realLayoutCtx), (e) => e.code === "PENDING_UPDATE_TRANSACTION");
+    await assert.rejects(() => saveSettings({ defaultEffort: "medium" }, realLayoutCtx), (e) => e.code === "PENDING_UPDATE_TRANSACTION");
+    await assert.rejects(() => capturePublicStateSnapshot(realLayoutCtx), (e) => e.code === "PENDING_UPDATE_TRANSACTION");
+    fs.writeFileSync(provTxPath, ownedProvTx);
+
+    // CLI `install.mjs update --recover` must be accepted and forward to recoverPendingUpdateImpl
+    let cliRecoverCalled = false;
+    const cliRec = await runInstallCli(["update", "--recover", "--config-dir", env.configDir], {
+      recoverPendingUpdateImpl: async ({ configDir: cd }) => {
+        cliRecoverCalled = cd === env.configDir;
+        return { ok: true, targetDir: env.txPaths.livePluginDir };
+      }
+    });
+    assert.equal(cliRecoverCalled, true, "install.mjs update --recover must invoke recoverPendingUpdate");
+    assert.equal(cliRec.action, "recover");
+
+    const mutRes = await mcpClient.callTool({ name: "workflow_app_save_runtime_settings", arguments: { defaultEffort: "low" } });
+    assert.equal(mutRes.isError, true, "mutating settings must be blocked while update tx is pending");
+
+    await assert.rejects(
+      () =>
+        recoverInterruptedTransaction({
+          configDir: env.configDir,
+          txDir: env.txPaths.txDir,
+          configPath: env.txPaths.configPath,
+          livePluginDir: env.txPaths.livePluginDir,
+          backupDir: env.txPaths.backupDir,
+          extBackupDir: env.txPaths.extBackupDir,
+          txPath: env.txPaths.txPath,
+          storeDir: env.localStore
+        }),
+      (e) => e.code === "GIT_RECOVERY_CONFLICT"
+    );
+  }
+
+  // 3c. Mode A crash recovery cleans up orphaned staged-mod-* isolated module directories
+  {
+    const modeARoot = makeTempDir("mw-modea-stagedmod-");
+    t.after(() => fs.rmSync(modeARoot, { recursive: true, force: true }));
+    const modeATxPaths = resolvePluginTxPaths(path.join(modeARoot, "config"));
+    fs.mkdirSync(modeATxPaths.txDir, { recursive: true });
+    const orphanStagedMod = path.join(modeATxPaths.txDir, "staged-mod-orphan-test");
+    fs.mkdirSync(orphanStagedMod, { recursive: true });
+    fs.writeFileSync(path.join(orphanStagedMod, "marker.txt"), "stale\n");
+    await recoverInterruptedTransaction({
+      configDir: modeATxPaths.configDir,
+      txDir: modeATxPaths.txDir,
+      configPath: modeATxPaths.configPath,
+      livePluginDir: modeATxPaths.livePluginDir,
+      backupDir: modeATxPaths.backupDir,
+      extBackupDir: modeATxPaths.extBackupDir,
+      txPath: modeATxPaths.txPath,
+      storeDir: path.join(modeARoot, "store")
+    });
+    assert.equal(fs.existsSync(orphanStagedMod), false, "Mode A recovery must remove orphaned staged-mod-* dirs");
+  }
+
+  // 4. Post-crash external edit AND unrelated provider.tx.json preserve BOTH live & backup copies in recovery-conflicts/<txId>/
+  {
+    const env = makeTxEnv("ext-conflict");
+    const migratedWf = JSON.stringify({ ...DEFAULT_WORKFLOW_SETTINGS, updatedAt: "2026-12-22T05:00:00.000Z" }, null, 2) + "\n";
+    const postCrashUserWf = JSON.stringify({ ...DEFAULT_WORKFLOW_SETTINGS, updatedAt: "2026-12-22T10:00:00.000Z" }, null, 2) + "\n";
+    const unrelatedProvTx = JSON.stringify({ version: 1, phase: "applying", ownerTxId: "other-tx-999" }) + "\n";
+    const provTxPath = path.join(env.localStore, "provider.tx.json");
+    fs.writeFileSync(env.localWfSettings, migratedWf);
+    const expectedWfHash = hashFileState(env.localWfSettings);
+    fs.writeFileSync(env.localWfSettings, postCrashUserWf);
+    fs.writeFileSync(provTxPath, unrelatedProvTx);
+    env.tx.externalMutated = true;
+    env.tx.expectedPostHashes = {
+      workflowSettings: expectedWfHash,
+      providers: env.tx.preHashes.providers,
+      runtimeSettings: env.tx.preHashes.runtimeSettings
+    };
+    fs.writeFileSync(env.txPaths.txPath, JSON.stringify(env.tx, null, 2) + "\n");
+    let caught = null;
+    try {
+      rollbackGitUpdateTransaction({
+        txPath: env.txPaths.txPath,
+        tx: env.tx,
+        configDir: env.configDir,
+        txDir: env.txPaths.txDir
+      });
+    } catch (err) {
+      caught = err;
+    }
+    assert.equal(caught?.code, "GIT_RECOVERY_CONFLICT");
+    assert.equal(fs.readFileSync(env.localWfSettings, "utf8"), postCrashUserWf);
+    assert.equal(fs.readFileSync(provTxPath, "utf8"), unrelatedProvTx);
+    assert.equal(fs.readFileSync(path.join(caught.conflictDir, "live", "workflow-settings.json"), "utf8"), postCrashUserWf);
+    assert.equal(fs.readFileSync(path.join(caught.conflictDir, "backup", "workflow-settings.json"), "utf8"), env.origWf);
+    assert.equal(fs.readFileSync(path.join(caught.conflictDir, "live", "provider.tx.json"), "utf8"), unrelatedProvTx);
+    assert.equal(env.repo.git(["rev-parse", "HEAD"]), env.targetSha);
+  }
+
+  // 5. Intermediate live-migration failure (file 1 written matching expectedPostHash, file 2 still preHash) + owned provider.tx.json rolls back cleanly
+  {
+    const env = makeTxEnv("mid-migrate-ok");
+    const migratedWf = JSON.stringify({ ...DEFAULT_WORKFLOW_SETTINGS, updatedAt: "2026-12-22T06:00:00.000Z" }, null, 2) + "\n";
+    const migratedProv = JSON.stringify({ version: 2, defaultProvider: "chatgpt", providers: [{ id: "m" }] }, null, 2) + "\n";
+    const tmpWf = path.join(root, "tmp-wf.json");
+    const tmpProv = path.join(root, "tmp-prov.json");
+    fs.writeFileSync(tmpWf, migratedWf);
+    fs.writeFileSync(tmpProv, migratedProv);
+    env.tx.externalMutated = true;
+    env.tx.expectedPostHashes = {
+      workflowSettings: hashFileState(tmpWf),
+      providers: hashFileState(tmpProv),
+      runtimeSettings: env.tx.preHashes.runtimeSettings
+    };
+    // Simulate partial migration: workflowSettings written, providers NOT written yet, owned provider.tx.json left behind
+    fs.writeFileSync(env.localWfSettings, migratedWf);
+    const ownedProvTxPath = path.join(env.localStore, "provider.tx.json");
+    fs.writeFileSync(ownedProvTxPath, JSON.stringify({ version: 1, phase: "applying", ownerTxId: env.tx.txId }) + "\n");
+    fs.writeFileSync(env.txPaths.txPath, JSON.stringify(env.tx, null, 2) + "\n");
+    rollbackGitUpdateTransaction({
+      txPath: env.txPaths.txPath,
+      tx: env.tx,
+      configDir: env.configDir,
+      txDir: env.txPaths.txDir
+    });
+    assert.equal(fs.readFileSync(env.localWfSettings, "utf8"), env.origWf);
+    assert.equal(fs.readFileSync(path.join(env.localStore, "providers.json"), "utf8"), env.origProv);
+    assert.equal(fs.existsSync(ownedProvTxPath), false);
+    assert.equal(env.repo.git(["rev-parse", "HEAD"]), env.prevSha);
+    assert.equal(fs.existsSync(env.txPaths.txPath), false);
+  }
+
+  // 6. applyReleaseUpdate Step 0 performs pre-preflight recovery of interrupted git_update
+  {
+    const env = makeTxEnv("step0-preflight");
+    fs.writeFileSync(env.txPaths.txPath, JSON.stringify(env.tx, null, 2) + "\n");
+    const { fetchImpl } = makeFakeReleaseFetch({ tagName: "v2.5.1", releaseCommitSha: env.prevSha });
+    await assert.rejects(
+      () =>
+        applyReleaseUpdate({
+          ctx: { codexHome, storeDir: env.localStore, workflowSettingsPath: env.localWfSettings, brainRoot },
+          configDir: env.configDir,
+          fetchImpl
+        }),
+      (e) => e.code === "ALREADY_UP_TO_DATE"
+    );
+    assert.equal(fs.existsSync(env.txPaths.txPath), false);
+    assert.equal(env.repo.git(["rev-parse", "HEAD"]), env.prevSha);
+  }
+
+  // Silence unused warning
+  assert.ok(ctx.storeDir);
+});
+
+test("v3.0.0 admission lock race, Mode A TOCTOU revalidation, and expectedToolCount: from_staged forward compat", async (t) => {
+  const root = makeTempDir("mw-admit-toctou-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { storeDir, workflowSettingsPath, codexHome, brainRoot } = isolateRuntimeEnv(t, root);
+  const ctx = { codexHome, storeDir, workflowSettingsPath, brainRoot };
+
+  // 1. Active update-admission.lock blocks createJob and releases cleanly when validateBeforeSwap throws
+  const configDir = path.join(root, "cfg");
+  const prevSrc = path.join(root, "prev-src");
+  const nextSrc = path.join(root, "next-src");
+  createInstallablePluginFixture(prevSrc, { version: "2.5.1", toolCount: 14 });
+  createInstallablePluginFixture(nextSrc, { version: "3.1.0", toolCount: 16 });
+  setupCodexModules(configDir);
+
+  await applySyncBundle({
+    bundle: buildPluginBundle(prevSrc, { checkFreshMtime: false }),
+    remoteConfigDir: configDir,
+    configAction: "preserve",
+    runTests: false,
+    verifySidecar: true,
+    verifyMcpHandshake: true,
+    expectedToolCount: "from_staged"
+  });
+
+  // Admission lock contention test: hold update-admission.lock in a separate child process
+  // because createJob acquires update-admission.lock synchronously (acquireLockSync).
+  const holderScript = [
+    `import { acquireLock, releaseDirLockIfOwned } from ${JSON.stringify(LOCK_MODULE_URL)};`,
+    `const h = await acquireLock({ dir: ${JSON.stringify(storeDir)}, lockName: "update-admission.lock", timeoutMs: 2000 });`,
+    'process.stdout.write("LOCKED\\n");',
+    "await new Promise((r) => setTimeout(r, 250));",
+    "releaseDirLockIfOwned(h);"
+  ].join("\n");
+  const holder = spawn(process.execPath, ["--input-type=module", "-e", holderScript], { stdio: ["ignore", "pipe", "pipe"] });
+  await new Promise((resolve, reject) => {
+    holder.stdout.setEncoding("utf8").once("data", () => resolve());
+    holder.once("error", reject);
+    holder.once("exit", (code) => { if (code !== 0) reject(new Error(`holder exited ${code}`)); });
+  });
+  const t0 = Date.now();
+  const queued = createJob({ id: "codex-admit-race-1", status: "completed", kind: "audit", cwd: root }, ctx);
+  assert.ok(Date.now() - t0 >= 150, `Expected createJob to wait for update-admission.lock (waited ${Date.now() - t0}ms)`);
+  await new Promise((resolve) => holder.once("close", resolve));
+  assert.equal(fs.existsSync(jobPaths(queued.id, ctx).meta), true);
+
+  // TOCTOU validateBeforeSwap rejection rolls back cleanly and releases admission lock
+  await assert.rejects(
+    () =>
+      applySyncBundle({
+        bundle: buildPluginBundle(nextSrc, { checkFreshMtime: false }),
+        remoteConfigDir: configDir,
+        configAction: "preserve",
+        runTests: false,
+        verifySidecar: true,
+        verifyMcpHandshake: false,
+        expectedToolCount: "from_staged",
+        validateBeforeSwap: async () => {
+          const err = new Error("Live version bumped concurrently");
+          err.code = "ALREADY_UP_TO_DATE";
+          throw err;
+        }
+      }),
+    (e) => e.code === "ALREADY_UP_TO_DATE"
+  );
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(configDir, "plugins", "my-workflow", "plugin.json"), "utf8")).version,
+    "2.5.1"
+  );
+  assert.equal(fs.existsSync(path.join(storeDir, "update-admission.lock")), false);
+
+  // Forward-compat: expectedToolCount: "from_staged" accepts a 16-tool staged release cleanly!
+  fs.writeFileSync(
+    path.join(nextSrc, "scripts", "lib", "remote-sync-core.mjs"),
+    fs.readFileSync(path.join(REPO_ROOT, "scripts", "lib", "remote-sync-core.mjs"), "utf8").replace(
+      "export const EXPECTED_MCP_TOOL_COUNT = 14;",
+      "export const EXPECTED_MCP_TOOL_COUNT = 16;"
+    )
+  );
+  const fwdRes = await applySyncBundle({
+    bundle: buildPluginBundle(nextSrc, { checkFreshMtime: false }),
+    remoteConfigDir: configDir,
+    configAction: "preserve",
+    runTests: false,
+    verifySidecar: true,
+    verifyMcpHandshake: true,
+    expectedToolCount: "from_staged"
+  });
+  assert.equal(fwdRes.ok, true);
+  assert.equal(fwdRes.mcpHandshake.toolCount, 16);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(configDir, "plugins", "my-workflow", "plugin.json"), "utf8")).version,
+    "3.1.0"
+  );
+});
+
+test("v3.0.0 Mode B runGitUpdateWorker: isolated module graph, missing data/settings.json, provider.tx recovery before snapshot, and commit SHA/version checks", async (t) => {
+  const root = makeTempDir("mw-git-worker-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { storeDir, workflowSettingsPath, codexHome, brainRoot } = isolateRuntimeEnv(t, root);
+
+  const configDir = path.join(root, "config");
+  const txPaths = resolvePluginTxPaths(configDir);
+  const remoteBare = path.join(root, "origin.git");
+  fs.mkdirSync(remoteBare, { recursive: true });
+  assert.equal(spawnSync("git", ["init", "--bare", remoteBare], { encoding: "utf8" }).status, 0);
+  assert.equal(spawnSync("git", ["--git-dir", remoteBare, "symbolic-ref", "HEAD", "refs/heads/main"], { encoding: "utf8" }).status, 0);
+
+  // Build v2.5.1 checkout WITHOUT local data/settings.json
+  const repo = initGitPluginRepo(txPaths.livePluginDir, { version: "2.5.1", writeDataSettings: false });
+  assert.equal(fs.existsSync(path.join(txPaths.livePluginDir, "data", "settings.json")), false);
+  const prevSha = repo.sha;
+
+  // Create v3.0.0 commit + tag on a sibling workdir and push into remoteBare
+  const upstreamDir = path.join(root, "upstream");
+  fs.cpSync(txPaths.livePluginDir, upstreamDir, { recursive: true });
+  const upGit = (args) => {
+    const res = spawnSync("git", args, { cwd: upstreamDir, encoding: "utf8", windowsHide: true });
+    assert.equal(res.status, 0, `upstream git ${args.join(" ")} failed: ${res.stderr}`);
+    return String(res.stdout || "").trim();
+  };
+  createInstallablePluginFixture(upstreamDir, { version: "3.0.0" });
+  // Restore real .git metadata if createPluginFixture dropped a fake .git marker inside upstreamDir
+  fs.rmSync(path.join(upstreamDir, ".git", "HEAD.lock"), { force: true });
+  fs.rmSync(path.join(upstreamDir, ".git"), { recursive: true, force: true });
+  fs.cpSync(path.join(txPaths.livePluginDir, ".git"), path.join(upstreamDir, ".git"), { recursive: true });
+  fs.rmSync(path.join(upstreamDir, "data", "settings.json"), { force: true });
+  fs.writeFileSync(path.join(upstreamDir, ".gitignore"), "node_modules/\ndata/\nrules/*.local.md\n");
+  fs.rmSync(path.join(upstreamDir, ".git", "index"), { force: true });
+  upGit(["add", "-A"]);
+  upGit(["commit", "-m", "release v3.0.0"]);
+  const targetSha = upGit(["rev-parse", "HEAD"]);
+  upGit(["tag", "v3.0.0", targetSha]);
+  // Fetch tag into local repo while keeping origin URL canonical (use skipFetch: true in worker deps)
+  repo.git(["fetch", upstreamDir, "refs/tags/v3.0.0:refs/tags/v3.0.0"]);
+
+  // Seed legacy provider.tx.json to verify it is recovered BEFORE snapshotExternalState
+  fs.mkdirSync(storeDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(storeDir, "provider.tx.json"),
+    JSON.stringify({
+      version: 1,
+      phase: "applying",
+      previousRuntimeSettingsExisted: false,
+      previousRuntimeSettingsRaw: null
+    }) + "\n"
+  );
+
+  // 1. Commit SHA mismatch fails cleanly before merging
+  await assert.rejects(
+    () =>
+      runGitUpdateWorker(
+        {
+          configDir,
+          repo: "AaronWu77/My-Workflow",
+          tagName: "v3.0.0",
+          latestVersion: "3.0.0",
+          releaseCommitSha: "f".repeat(40),
+          storeDir,
+          workflowSettingsPath,
+          codexHome,
+          brainRoot
+        },
+        { skipFetch: true }
+      ),
+    (e) => e.code === "GIT_RELEASE_COMMIT_MISMATCH"
+  );
+  assert.equal(repo.git(["rev-parse", "HEAD"]), prevSha);
+
+  // 2. plugin.json version mismatch fails cleanly
+  await assert.rejects(
+    () =>
+      runGitUpdateWorker(
+        {
+          configDir,
+          repo: "AaronWu77/My-Workflow",
+          tagName: "v3.0.0",
+          latestVersion: "3.0.1",
+          releaseCommitSha: targetSha,
+          storeDir,
+          workflowSettingsPath,
+          codexHome,
+          brainRoot
+        },
+        { skipFetch: true }
+      ),
+    (e) => e.code === "VERSION_MISMATCH"
+  );
+  assert.equal(repo.git(["rev-parse", "HEAD"]), prevSha);
+
+  // 3. Valid Mode B run succeeds without local data/settings.json, recovers provider.tx.json, and cleans git-mod-*
+  const ok = await runGitUpdateWorker(
+    {
+      configDir,
+      repo: "AaronWu77/My-Workflow",
+      tagName: "v3.0.0",
+      latestVersion: "3.0.0",
+      releaseCommitSha: targetSha,
+      storeDir,
+      workflowSettingsPath,
+      codexHome,
+      brainRoot
+    },
+    {
+      skipFetch: true,
+      runNpmCi: ({ stagingDir }) => {
+        writeFakeDeps(path.join(stagingDir, "node_modules"));
+      }
+    }
+  );
+  assert.equal(ok.ok, true);
+  assert.equal(ok.mode, "git");
+  assert.equal(ok.previousVersion, "2.5.1");
+  assert.equal(ok.version, "3.0.0");
+  assert.equal(ok.mcpHandshake.toolCount, EXPECTED_MCP_TOOL_COUNT);
+  assert.equal(repo.git(["rev-parse", "HEAD"]), targetSha);
+  assert.equal(fs.existsSync(path.join(storeDir, "provider.tx.json")), false);
+  assert.equal(fs.existsSync(txPaths.txPath), false);
+  assert.equal(
+    fs.readdirSync(txPaths.txDir).some((n) => n.startsWith("git-mod-")),
+    false,
+    "isolated git-mod-* dir must be removed after worker completes"
+  );
+
+  // 4. Real subprocess integration: spawn git-update-worker.mjs directly, verify lock owner PID === child.pid, kill mid-tx, and recover cleanly
+  const subRoot = makeTempDir("mw-git-worker-subproc-");
+  t.after(() => fs.rmSync(subRoot, { recursive: true, force: true }));
+  const subCfgDir = path.join(subRoot, "config");
+  const subTxPaths = resolvePluginTxPaths(subCfgDir);
+  const subStore = path.join(subRoot, "store");
+  const subCodexHome = path.join(subRoot, "codex");
+  const subBrain = path.join(subRoot, "brain");
+  const subRemoteBare = path.join(subRoot, "origin.git");
+  fs.mkdirSync(subStore, { recursive: true });
+  fs.mkdirSync(subCodexHome, { recursive: true });
+  fs.mkdirSync(subBrain, { recursive: true });
+  fs.mkdirSync(subRemoteBare, { recursive: true });
+  assert.equal(spawnSync("git", ["init", "--bare", subRemoteBare], { encoding: "utf8" }).status, 0);
+  assert.equal(spawnSync("git", ["--git-dir", subRemoteBare, "symbolic-ref", "HEAD", "refs/heads/main"], { encoding: "utf8" }).status, 0);
+  const subRepo = initGitPluginRepo(subTxPaths.livePluginDir, {
+    version: "2.5.1",
+    remoteUrl: "git@github.com:AaronWu77/My-Workflow.git",
+    writeDataSettings: false
+  });
+  const subPrevSha = subRepo.sha;
+  const subUpDir = path.join(subRoot, "upstream");
+  fs.cpSync(subTxPaths.livePluginDir, subUpDir, { recursive: true });
+  createInstallablePluginFixture(subUpDir, { version: "3.0.0" });
+  fs.rmSync(path.join(subUpDir, ".git"), { recursive: true, force: true });
+  fs.cpSync(path.join(subTxPaths.livePluginDir, ".git"), path.join(subUpDir, ".git"), { recursive: true });
+  fs.rmSync(path.join(subUpDir, "data", "settings.json"), { force: true });
+  fs.writeFileSync(path.join(subUpDir, ".gitignore"), "node_modules/\ndata/\nrules/*.local.md\n");
+  const subUpGit = (args) => {
+    const r = spawnSync("git", args, { cwd: subUpDir, encoding: "utf8", windowsHide: true });
+    assert.equal(r.status, 0, `subUpGit ${args.join(" ")} failed: ${r.stderr}`);
+    return String(r.stdout || "").trim();
+  };
+  fs.rmSync(path.join(subUpDir, ".git", "index"), { force: true });
+  subUpGit(["add", "-A"]);
+  subUpGit(["commit", "-m", "release v3.0.0"]);
+  const subTargetSha = subUpGit(["rev-parse", "HEAD"]);
+  subUpGit(["tag", "v3.0.0", subTargetSha]);
+  subUpGit(["push", subRemoteBare, "main", "refs/tags/v3.0.0"]);
+
+  // Inject a slow fake npm shim in PATH AND use GIT_SSH_COMMAND -> local `git upload-pack` so the real
+  // worker subprocess executes a genuine offline `git fetch --tags origin` against the canonical GitHub SSH remote
+  // on both Windows and POSIX without any network access or shell-dependent git.cmd shim.
+  const shimDir = path.join(subRoot, "shim-bin");
+  fs.mkdirSync(shimDir, { recursive: true });
+  const lockMarkerFile = path.join(subRoot, "npm-started.flag");
+  const fakeNpmScript = path.join(shimDir, "fake-npm.mjs");
+  fs.writeFileSync(
+    fakeNpmScript,
+    `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(lockMarkerFile)}, String(process.pid)); setTimeout(() => {}, 5000);\n`
+  );
+  const fakeSshScript = path.join(shimDir, "fake-ssh-upload-pack.mjs");
+  fs.writeFileSync(
+    fakeSshScript,
+    [
+      'import { spawnSync } from "node:child_process";',
+      `const r = spawnSync("git", ["upload-pack", ${JSON.stringify(subRemoteBare)}], { stdio: "inherit", windowsHide: true });`,
+      "process.exit(r.status ?? 1);",
+      ""
+    ].join("\n")
+  );
+  if (process.platform === "win32") {
+    fs.writeFileSync(path.join(shimDir, "npm.cmd"), `@echo off\r\n"${process.execPath}" "${fakeNpmScript}" %*\r\n`);
+  } else {
+    const npmShPath = path.join(shimDir, "npm");
+    fs.writeFileSync(npmShPath, `#!/bin/sh\nexec "${process.execPath}" "${fakeNpmScript}" "$@"\n`, { mode: 0o755 });
+  }
+
+  const workerScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "lib", "git-update-worker.mjs");
+  const childEnv = { ...process.env };
+  const pathKey = Object.keys(childEnv).find((k) => k.toLowerCase() === "path") || "PATH";
+  childEnv[pathKey] = `${shimDir}${path.delimiter}${childEnv[pathKey] || ""}`;
+  childEnv.GIT_SSH_COMMAND = `"${process.execPath.replace(/\\/g, "/")}" "${fakeSshScript.replace(/\\/g, "/")}"`;
+  childEnv.CODEX_HOME = subCodexHome;
+  childEnv.MY_WORKFLOW_STORE_DIR = subStore;
+  childEnv.MY_WORKFLOW_BRAIN_ROOT = subBrain;
+  const child = spawn(process.execPath, [workerScript], {
+    env: childEnv,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"]
+  });
+  let childStdout = "";
+  let childStderr = "";
+  child.stdout.on("data", (d) => {
+    childStdout += String(d);
+  });
+  child.stderr.on("data", (d) => {
+    childStderr += String(d);
+  });
+  child.stdin.end(
+    JSON.stringify({
+      configDir: subCfgDir,
+      repo: "AaronWu77/My-Workflow",
+      tagName: "v3.0.0",
+      latestVersion: "3.0.0",
+      releaseCommitSha: subTargetSha,
+      storeDir: subStore,
+      workflowSettingsPath: path.join(subTxPaths.livePluginDir, "data", "settings.json"),
+      codexHome: subCodexHome,
+      brainRoot: subBrain
+    })
+  );
+  const waitStart = Date.now();
+  while (!fs.existsSync(lockMarkerFile) && child.exitCode === null && Date.now() - waitStart < 10000) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  assert.equal(
+    fs.existsSync(lockMarkerFile),
+    true,
+    `real git-update-worker subprocess must reach npm swap phase (exit=${child.exitCode}, stdout=${childStdout.slice(-400)}, stderr=${childStderr.slice(-400)})`
+  );
+  const syncOwner = JSON.parse(fs.readFileSync(path.join(subTxPaths.txDir, ".my-workflow-sync.lock", "owner.json"), "utf8"));
+  const admOwner = JSON.parse(fs.readFileSync(path.join(subStore, "update-admission.lock", "owner.json"), "utf8"));
+  assert.equal(syncOwner.pid, child.pid, "sync lock must be owned directly by git-update-worker PID");
+  assert.equal(admOwner.pid, child.pid, "update-admission.lock must be owned directly by git-update-worker PID");
+
+  // Kill the worker (and its fake-npm grandchild on Windows so cwd handle closes) mid-transaction
+  // and confirm post-crash recovery rolls back Git cleanly
+  const fakeNpmPid = Number.parseInt(fs.readFileSync(lockMarkerFile, "utf8").trim(), 10);
+  child.kill("SIGKILL");
+  if (Number.isInteger(fakeNpmPid) && fakeNpmPid > 0) {
+    try {
+      process.kill(fakeNpmPid, "SIGKILL");
+    } catch {
+      // already exited
+    }
+  }
+  await new Promise((r) => child.once("close", r));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(fs.existsSync(subTxPaths.txPath), true);
+  await recoverInterruptedTransaction({
+    configDir: subCfgDir,
+    txDir: subTxPaths.txDir,
+    configPath: subTxPaths.configPath,
+    livePluginDir: subTxPaths.livePluginDir,
+    backupDir: subTxPaths.backupDir,
+    extBackupDir: subTxPaths.extBackupDir,
+    txPath: subTxPaths.txPath,
+    storeDir: subStore
+  });
+  assert.equal(subRepo.git(["rev-parse", "HEAD"]), subPrevSha, "interrupted worker must roll back cleanly to prevSha");
+  assert.equal(fs.existsSync(subTxPaths.txPath), false);
+
+  // 5. Stalled response body times out cleanly under fetchBytesWithHostAllowlist
+  const stalledRes = await checkForUpdate({
+    ctx: { storeDir: subStore, brainRoot: subBrain, codexHome: subCodexHome },
+    configDir: subCfgDir,
+    force: true,
+    timeoutMs: 60,
+    fetchImpl: async (_url, { signal }) => ({
+      ok: true,
+      status: 200,
+      url: "https://api.github.com/repos/AaronWu77/My-Workflow/releases/latest",
+      headers: new Headers(),
+      body: {
+        getReader() {
+          return {
+            read() {
+              return new Promise((_res, rej) => {
+                if (signal?.aborted) rej(signal.reason || new Error("aborted"));
+                else signal?.addEventListener("abort", () => rej(signal.reason || new Error("aborted")), { once: true });
+              });
+            },
+            cancel() {},
+            releaseLock() {}
+          };
+        }
+      }
+    })
+  });
+  assert.equal(stalledRes.ok, false);
+  assert.match(stalledRes.error || "", /timed out|aborted/i);
 });

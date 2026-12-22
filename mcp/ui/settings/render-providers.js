@@ -1,8 +1,10 @@
 import { DEFAULT_PROVIDER_PRESETS } from "./constants.js";
 import { engineBadgeMeta, formatModelOptionLabel, probeCapabilitySummary } from "./format.js";
+import { buildPixelMosaicTail, resolvePixelToneForVendor } from "../visual-primitives.js";
 
 export function createProvidersRenderer({
   el,
+  doc = document,
   controller,
   openProviderEditorDialog,
   openDeleteProviderDialog,
@@ -17,7 +19,7 @@ export function createProvidersRenderer({
       const catRoute = cat.providers.find((p) => p.id === catDefault);
       return el(
         "div",
-        { className: "section-card" },
+        { className: "section-card omt-group" },
         el(
           "div",
           { className: "section-head-row" },
@@ -88,7 +90,7 @@ export function createProvidersRenderer({
 
     return el(
       "div",
-      { className: "section-card" },
+      { className: "section-card omt-group" },
       el(
         "div",
         { className: "section-head-row" },
@@ -276,7 +278,7 @@ export function createProvidersRenderer({
 
     const presetCard = el(
       "div",
-      { className: "section-card" },
+      { className: "section-card omt-group omt-group-alt" },
       el(
         "div",
         { className: "section-head-row" },
@@ -361,12 +363,17 @@ export function createProvidersRenderer({
             ? `已配置密钥 (${merged.maskedKey || "••••"})`
             : "密钥状态: 已受保护 / 未在目录暴露（点击编辑可配置）";
 
+        const tone = resolvePixelToneForVendor(`${merged.id || ""} ${merged.label || ""} ${merged.baseUrl || ""}`);
+        const cardSeed = Array.from(String(merged.id || "p")).reduce((acc, ch) => acc + ch.charCodeAt(0), 11);
+
         return el(
           "article",
-          { className: "provider-card", "data-provider-id": merged.id },
+          { className: "provider-card omt-tile", "data-provider-id": merged.id },
+          buildPixelMosaicTail(doc, tone, { seed: cardSeed, cols: 16, rows: 7 }),
+          el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
           el(
             "div",
-            { className: "provider-card-head" },
+            { className: "provider-card-head omt-tile-front" },
             el(
               "div",
               { className: "provider-card-title" },
@@ -378,7 +385,7 @@ export function createProvidersRenderer({
           ),
           el(
             "div",
-            { className: "provider-card-meta" },
+            { className: "provider-card-meta omt-tile-front" },
             merged.baseUrl ? el("div", { textContent: `端点: ${merged.baseUrl}` }) : null,
             el("div", { textContent: keyText }),
             el("div", { textContent: `模型 (${merged.models?.length || 0})` }),
@@ -386,13 +393,13 @@ export function createProvidersRenderer({
           ),
           testRes
             ? el("div", {
-                className: `probe-result ${testRes.ok ? "ok" : "err"}`,
+                className: `probe-result omt-tile-front ${testRes.ok ? "ok" : "err"}`,
                 textContent: probeCapabilitySummary(testRes)
               })
             : null,
           el(
             "div",
-            { className: "provider-card-actions" },
+            { className: "provider-card-actions omt-tile-front" },
             el("button", {
               type: "button",
               className: "btn",

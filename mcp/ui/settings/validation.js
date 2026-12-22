@@ -6,6 +6,36 @@ import {
 } from "./constants.js";
 
 const CANONICAL_EFFORT_SET = new Set(CANONICAL_EFFORTS);
+const VALID_APPEARANCE_KEYS = new Set(["surfaceMaterial", "backgroundEffect", "palette"]);
+const VALID_SURFACE_MATERIALS = new Set(["matte", "liquid-glass"]);
+const VALID_BACKGROUND_EFFECTS = new Set(["none", "topo-contour"]);
+const VALID_PALETTES = new Set(["slate", "neutral", "sand", "mauve"]);
+
+function assertAppearance(appearance) {
+  if (!isPlainObject(appearance)) {
+    throw new Error("Invalid settings.appearance in SettingsPayload.");
+  }
+  for (const key of Object.keys(appearance)) {
+    if (!VALID_APPEARANCE_KEYS.has(key)) {
+      throw new Error(`Unknown settings.appearance key "${key}".`);
+    }
+  }
+  if (
+    appearance.surfaceMaterial !== undefined &&
+    !VALID_SURFACE_MATERIALS.has(appearance.surfaceMaterial)
+  ) {
+    throw new Error("Invalid settings.appearance.surfaceMaterial in SettingsPayload.");
+  }
+  if (
+    appearance.backgroundEffect !== undefined &&
+    !VALID_BACKGROUND_EFFECTS.has(appearance.backgroundEffect)
+  ) {
+    throw new Error("Invalid settings.appearance.backgroundEffect in SettingsPayload.");
+  }
+  if (appearance.palette !== undefined && !VALID_PALETTES.has(appearance.palette)) {
+    throw new Error("Invalid settings.appearance.palette in SettingsPayload.");
+  }
+}
 
 export function isPlainObject(v) {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
@@ -51,6 +81,9 @@ export function assertSettingsPayload(sc) {
     if (typeof ov.provider !== "string" || typeof ov.model !== "string" || typeof ov.effort !== "string") {
       throw new Error(`Invalid codexOverrides.${mode} in SettingsPayload.`);
     }
+  }
+  if (settings.appearance !== undefined) {
+    assertAppearance(settings.appearance);
   }
   if (
     !isPlainObject(swarmCatalog) ||

@@ -1,8 +1,17 @@
 import { renderMarkdownNodes } from "./markdown.js";
+import {
+  APPEARANCE_DEFAULTS,
+  applyAppearanceAttributes,
+  bindTileGlintPointer,
+  buildDotMatrixBanner,
+  buildPixelMosaicTail,
+  buildTopoBackdrop,
+  resolvePixelToneForVendor
+} from "./visual-primitives.js";
 
 /* global __MY_WORKFLOW_VERSION__ */
 export const CLIENT_VERSION =
-  typeof __MY_WORKFLOW_VERSION__ === "string" ? __MY_WORKFLOW_VERSION__ : "2.5.1";
+  typeof __MY_WORKFLOW_VERSION__ === "string" ? __MY_WORKFLOW_VERSION__ : "3.0.0";
 
 const POLL_INTERVAL_MS = 1500;
 const EMPTY_POLL_INTERVAL_MS = 2500;
@@ -237,7 +246,47 @@ export function syncSidecarTheme(doc = globalThis.document, win = globalThis.win
         ? "dark"
         : "light";
   root.dataset.theme = theme;
+  if (root.style) root.style.colorScheme = theme;
   return theme;
+}
+
+function seedFromKey(raw) {
+  const s = String(raw || "default");
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % 9973 + 7;
+}
+
+function normalizeClientAppearance(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  return {
+    surfaceMaterial:
+      raw.surfaceMaterial === "liquid-glass" ? "liquid-glass" : APPEARANCE_DEFAULTS.surfaceMaterial,
+    backgroundEffect:
+      raw.backgroundEffect === "topo-contour" ? "topo-contour" : APPEARANCE_DEFAULTS.backgroundEffect,
+    palette:
+      raw.palette === "neutral" || raw.palette === "sand" || raw.palette === "mauve" || raw.palette === "slate"
+        ? raw.palette
+        : APPEARANCE_DEFAULTS.palette
+  };
+}
+
+function resolveStageBannerText(st, snap) {
+  const isReadOnlyArchive = Boolean(st.selectedArchiveId || snap?.readOnlyArchive === true);
+  if (!st.hasWorkflow || !snap) {
+    return isReadOnlyArchive ? "ARCHIVE" : "IDLE";
+  }
+  if (snap.readOnlyArchive === true) return "ARCHIVE";
+  const wf = snap.workflow;
+  const num = Number(wf?.stepNumber);
+  if (num === 6 && !wf?.isRunning) return "DONE";
+  if (Number.isInteger(num) && num >= 1 && num <= 6) return `STEP ${num}/6`;
+  return "IDLE";
 }
 
 /** Format token count cleanly for compact UI badges. */
@@ -372,6 +421,7 @@ export function createPanelController({
     upgradeAvailableVersion: null,
     selectedArchiveId: null,
     archives: [],
+    appearance: { ...APPEARANCE_DEFAULTS },
     viewGen: 0,
     confirmCancelRunId: null,
     cancellingRunId: null,
@@ -418,6 +468,22 @@ export function createPanelController({
     const upgradeChanged = state.upgradeAvailableVersion !== nextUpgrade;
     state.upgradeAvailableVersion = nextUpgrade;
     return changed || upgradeChanged;
+  }
+
+  function applySnapshotAppearance(rawAppearance) {
+    const next = normalizeClientAppearance(rawAppearance);
+    if (!next) return false;
+    const prev = state.appearance;
+    if (
+      prev &&
+      prev.surfaceMaterial === next.surfaceMaterial &&
+      prev.backgroundEffect === next.backgroundEffect &&
+      prev.palette === next.palette
+    ) {
+      return false;
+    }
+    state.appearance = next;
+    return true;
   }
 
   function hasLiveAuditTimerTarget() {
@@ -700,15 +766,10 @@ export function createPanelController({
     const seq = ++state.refreshSeq;
 
     if (!targetConvId) {
-      state.loading = false;
-      state.refreshing = false;
       state.hasWorkflow = false;
       state.emptyReason = "no_conversation";
       state.snapshot = null;
       state.etag = null;
-      scheduleElapsedTimer();
-      onRender(state);
-      return false;
     }
 
     if (!silent) {
@@ -719,9 +780,9 @@ export function createPanelController({
     let data;
     try {
       data = await transport.fetchSnapshot({
-        conversationId: targetConvId,
-        etag: force ? null : state.etag,
-        archiveId: viewCtx.startArchiveId,
+        conversationId: targetConvId || "",
+        etag: targetConvId && !force ? state.etag : null,
+        archiveId: targetConvId ? viewCtx.startArchiveId : null,
         backgroundPoll
       });
     } catch (err) {
@@ -743,8 +804,13 @@ export function createPanelController({
       }
       state.loading = false;
       state.refreshing = false;
+      if (!targetConvId) {
+        state.hasWorkflow = false;
+        state.emptyReason = "no_conversation";
+        state.snapshot = null;
+      }
       scheduleElapsedTimer();
-      if (!silent || !state.snapshot) {
+      if (targetConvId && (!silent || !state.snapshot)) {
         showToast(err?.message ? `刷新失败：${err.message}` : "刷新失败");
       } else {
         onRender(state);
@@ -761,6 +827,7 @@ export function createPanelController({
       return false;
     }
     const versionChanged = updateServerVersion(data?.serverVersion);
+    const appearanceChanged = applySnapshotAppearance(data?.appearance);
 
     if (data.unchanged === true) {
       state.loading = false;
@@ -775,7 +842,7 @@ export function createPanelController({
         return false;
       }
       scheduleElapsedTimer();
-      if (!silent || versionChanged) onRender(state);
+      if (!silent || versionChanged || appearanceChanged) onRender(state);
       if (state.snapshot) {
         await syncExpandedAgentDetail(state.snapshot);
       }
@@ -847,10 +914,6 @@ export function createPanelController({
   async function runPollTick({ force = false } = {}) {
     if (state.disposed || isHidden()) return;
     if (syncConversation()) return;
-    if (!state.conversationId) {
-      schedulePoll();
-      return;
-    }
     if (!force && (state.refreshing || pollInFlight)) {
       schedulePoll();
       return;
@@ -977,8 +1040,10 @@ export function createPanelController({
     state.hasWorkflow = false;
     state.emptyReason = "no_conversation";
     onRender(state);
-    scheduleConvWatch();
-    schedulePoll();
+    if (!isHidden()) {
+      scheduleConvWatch();
+      void runPollTick({ force: true, silent: true });
+    }
   }
 
   async function toggleAgent(agentId) {
@@ -1295,7 +1360,11 @@ function makeFileChip(item, openFileUri) {
  * Pure DOM renderer bound to a root element and panel controller.
  * Exported so unit/DOM tests can exercise the exact production render pipeline.
  */
-export function createPanelRenderer({ rootEl, controller }) {
+export function createPanelRenderer({ rootEl, controller, doc = null }) {
+  function activeDoc() {
+    return doc || (typeof document !== "undefined" ? document : null);
+  }
+
   function syncRoot(shellNode) {
     rootEl.replaceChildren(shellNode);
   }
@@ -1555,10 +1624,29 @@ export function createPanelRenderer({ rootEl, controller }) {
     const agentElapsed = showAgentCancel && a.auditStartedAt
       ? formatElapsedSince(a.auditStartedAt, controller.getNowMs())
       : "";
+    const isHighlightedAgent = Boolean(
+      a.outcome === "running" || a.auditRunId || (a.kind === "swarm" && a.group !== "archived")
+    );
+    const d = activeDoc();
+    const agentTone = resolvePixelToneForVendor(
+      a.provider || a.providerId || a.primaryModelLabel || a.model || (a.kind === "swarm" ? "gemini" : "neutral")
+    );
 
     return el(
       "article",
-      { className: `agent-card outcome-${meta.cls}`, "data-agent-id": a.agentId },
+      {
+        className: `agent-card${isHighlightedAgent ? " omt-tile" : " omt-tile-quiet"} outcome-${meta.cls}`,
+        "data-agent-id": a.agentId
+      },
+      isHighlightedAgent && d
+        ? buildPixelMosaicTail(d, agentTone, {
+            seed: seedFromKey(a.agentId),
+            cols: 16,
+            rows: 8,
+            className: "omt-pixel-tail"
+          })
+        : null,
+      isHighlightedAgent ? el("div", { className: "omt-tile-glint", "aria-hidden": "true" }) : null,
       el(
         "div",
         { className: "agent-header-wrap" },
@@ -2176,9 +2264,10 @@ export function createPanelRenderer({ rootEl, controller }) {
     const swarmBadge = swarmS.totalWorkers > 0 ? `${swarmS.completedWorkers}/${swarmS.totalWorkers}` : "0/0";
     const codeDetail = formatVerdictDigest(codeS, codeS.latestFindingsCount);
 
+    const docRef = activeDoc();
     return el(
       "section",
-      { className: "digest-card", "aria-label": "当前阶段结论速览" },
+      { className: "digest-card omt-group", "aria-label": "当前阶段结论速览" },
       active.length > 0
         ? el(
             "div",
@@ -2209,9 +2298,18 @@ export function createPanelRenderer({ rootEl, controller }) {
           "button",
           {
             type: "button",
-            className: "digest-tile",
+            className: "digest-tile omt-tile",
             onclick: () => controller.jumpToTab(planS.targetTab || "reviews")
           },
+          docRef
+            ? buildPixelMosaicTail(docRef, "updater", {
+                seed: 11,
+                cols: 14,
+                rows: 7,
+                className: "omt-pixel-tail omt-pixel-tail-subtle"
+              })
+            : null,
+          el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
           el(
             "div",
             { className: "digest-tile-head" },
@@ -2227,9 +2325,18 @@ export function createPanelRenderer({ rootEl, controller }) {
           "button",
           {
             type: "button",
-            className: "digest-tile",
+            className: "digest-tile omt-tile",
             onclick: () => controller.jumpToTab(swarmS.targetTab || "agents")
           },
+          docRef
+            ? buildPixelMosaicTail(docRef, "gemini", {
+                seed: 23,
+                cols: 14,
+                rows: 7,
+                className: "omt-pixel-tail omt-pixel-tail-subtle"
+              })
+            : null,
+          el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
           el(
             "div",
             { className: "digest-tile-head" },
@@ -2245,9 +2352,18 @@ export function createPanelRenderer({ rootEl, controller }) {
           "button",
           {
             type: "button",
-            className: "digest-tile",
+            className: "digest-tile omt-tile",
             onclick: () => controller.jumpToTab(codeS.targetTab || "reviews")
           },
+          docRef
+            ? buildPixelMosaicTail(docRef, "openai", {
+                seed: 37,
+                cols: 14,
+                rows: 7,
+                className: "omt-pixel-tail omt-pixel-tail-subtle"
+              })
+            : null,
+          el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
           el(
             "div",
             { className: "digest-tile-head" },
@@ -2386,14 +2502,27 @@ export function createPanelRenderer({ rootEl, controller }) {
       (la.status === "cancelling" ? "正在中止审查…" : "正在执行 Codex 审查…");
     const elapsed = formatElapsedSince(la.startedAt, controller.getNowMs());
     const canCancel = Boolean(la.canCancel && la.key && la.runId);
+    const d = activeDoc();
+    const auditTone = resolvePixelToneForVendor(
+      la.provider || la.providerId || la.modelLabel || la.model || "openai"
+    );
 
     return el(
       "section",
       {
-        className: `live-audit-banner${la.status === "cancelling" ? " is-cancelling" : ""}`,
+        className: `live-audit-banner omt-tile${la.status === "cancelling" ? " is-cancelling" : ""}`,
         "aria-label": "运行中 Codex 审查",
         "data-live-audit-run-id": la.runId || undefined
       },
+      d
+        ? buildPixelMosaicTail(d, auditTone, {
+            seed: seedFromKey(la.runId || la.key || "live-audit"),
+            cols: 16,
+            rows: 8,
+            className: "omt-pixel-tail"
+          })
+        : null,
+      el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
       el(
         "div",
         { className: "live-audit-head" },
@@ -2488,6 +2617,29 @@ export function createPanelRenderer({ rootEl, controller }) {
     const savedPos = captureViewPositions(rootEl);
     const st = controller.state;
     const snap = st.snapshot;
+    const d = activeDoc();
+    const activeAppearance =
+      normalizeClientAppearance(snap?.appearance) || st.appearance || APPEARANCE_DEFAULTS;
+    if (d) {
+      applyAppearanceAttributes(d, activeAppearance);
+    }
+    const stageText = resolveStageBannerText(st, snap);
+    const dotMatrixBanner = d
+      ? el(
+          "div",
+          { className: "omt-stage-banner-wrap" },
+          buildDotMatrixBanner(d, stageText, {
+            cols: 48,
+            rows: 9,
+            ariaLabel: `工作流阶段 ${stageText}`,
+            className: "omt-dotmatrix stage-dotmatrix"
+          })
+        )
+      : null;
+    const topoNode =
+      d && activeAppearance.backgroundEffect === "topo-contour"
+        ? buildTopoBackdrop(d, { className: "omt-topo-bg" })
+        : null;
     const upgradeNode = renderUpgradeBanner(st);
     const toastNode = renderToastNode(st);
     const archiveSelectNode = renderArchiveSelect(st);
@@ -2497,6 +2649,7 @@ export function createPanelRenderer({ rootEl, controller }) {
       const topbar = el(
         "header",
         { className: "topbar" },
+        dotMatrixBanner,
         el(
           "div",
           { className: "topbar-row1" },
@@ -2573,10 +2726,11 @@ export function createPanelRenderer({ rootEl, controller }) {
         el(
           "div",
           { className: "shell" },
+          topoNode,
           upgradeNode,
           topbar,
           toastNode,
-          el("section", { className: "empty-state-card", "aria-live": "polite" }, cardContent)
+          el("section", { className: "empty-state-card omt-group", "aria-live": "polite" }, cardContent)
         )
       );
       restoreViewPositions(rootEl, savedPos);
@@ -2597,6 +2751,7 @@ export function createPanelRenderer({ rootEl, controller }) {
     const topbar = el(
       "header",
       { className: "topbar" },
+      dotMatrixBanner,
       el(
         "div",
         { className: "topbar-row1" },
@@ -2668,7 +2823,7 @@ export function createPanelRenderer({ rootEl, controller }) {
 
     const pipelinePanel = el(
       "section",
-      { className: "panel pipeline-panel", "aria-label": "6 步工作流流水线" },
+      { className: "panel pipeline-panel omt-group", "aria-label": "6 步工作流流水线" },
       el(
         "div",
         { className: "pipeline-head" },
@@ -2779,6 +2934,7 @@ export function createPanelRenderer({ rootEl, controller }) {
       el(
         "div",
         { className: "shell" },
+        topoNode,
         upgradeNode,
         topbar,
         toastNode,
@@ -2813,6 +2969,7 @@ function mountPanel() {
   if (!rootEl) return;
 
   syncSidecarTheme(document, window);
+  applyAppearanceAttributes(document, APPEARANCE_DEFAULTS);
 
   const observer =
     typeof MutationObserver === "function"
@@ -2829,7 +2986,8 @@ function mountPanel() {
     isHidden: () => Boolean(document.hidden),
     onRender: () => renderFn()
   });
-  renderFn = createPanelRenderer({ rootEl, controller });
+  renderFn = createPanelRenderer({ rootEl, controller, doc: document });
+  const unbindGlint = bindTileGlintPointer(rootEl, window);
 
   const mediaQuery = window.matchMedia?.("(prefers-color-scheme: dark)");
   const onMediaChange = () => syncSidecarTheme(document, window);
@@ -2839,6 +2997,7 @@ function mountPanel() {
 
   const cleanup = () => {
     observer?.disconnect();
+    unbindGlint?.();
     if (mediaQuery?.removeEventListener) {
       mediaQuery.removeEventListener("change", onMediaChange);
     }

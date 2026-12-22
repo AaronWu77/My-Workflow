@@ -2,6 +2,20 @@
 
 All notable changes to **My Workflow** are documented here.
 
+## [3.0.0] - 2026-12-22
+
+### Added
+
+- **Oh My Tab-Inspired Full Frontend UI Overhaul (Left Control Center & Right Sidecar)**: 100% original MIT-licensed minimalist UI across both `mcp/dist/settings.html` and `sidecars/workflow_panel/dist/panel.html` with strict Dark/Light theme synchronization, matched surface ladders across 4 palettes (`slate`, `neutral`, `sand`, `mauve`) and 2 materials (`matte`, `liquid-glass`), optional topographic contour background (`topo-contour`), WCAG-compliant contrast (`>= 4.5:1` text, `>= 3.0:1` interactive control borders & LED indicators across all 16 theme/palette/surface states), CSS-driven vendor pixel-mosaic dissolve tails (`--omt-pixel-color`), electronic dot-matrix LED banners (`MY WORKFLOW` in Control Center, live `STEP 1/6`..`STEP 6/6` / `DONE` / `IDLE` / `ARCHIVE` in Sidecar), `prefers-reduced-transparency` / `prefers-reduced-motion` / `forced-colors` support, and zero `.innerHTML` across all `mcp/ui/**/*.js`.
+- **Persisted Unified Appearance Settings (`appearance`)**: Added `surfaceMaterial` (`matte` | `liquid-glass`), `backgroundEffect` (`none` | `topo-contour`), and `palette` (`slate` | `neutral` | `sand` | `mauve`) to `data/settings.json` with strict validation, v2.x backward compatibility, unified `enqueuePatch` save queuing in `controller.js`, and live ETag-invalidated sync to the Right Sidecar across live, archive, `no_workflow`, and `no_conversation` snapshots.
+- **GitHub Release Auto-Check & One-Click Safe Transactional Updater (`scripts/lib/updater.mjs`, `scripts/lib/git-update-worker.mjs`)**: Added 6h immutable remote-only metadata cache (`update_cache.json`) with read-only fresh local eligibility recomputation, Mode A non-Git tarball updates (strict HTTPS host allowlist, 25 MiB limit, `SHA256SUMS.txt` `timingSafeEqual`, pre-extract `tar -tvzf` and post-extract symlink audits, TOCTOU `validateBeforeSwap`), and Mode B Git fast-forward updates executed inside a single lock-owning child worker (`1→2→3→4→5` including `update-admission.lock`) with canonical remote/commit/version verification, `provider.tx.json` recovery before snapshot, isolated post-merge `<txDir>/git-mod-<uuid>/` module graph loading, dry-migration `expectedPostHashes` pre-persistence, conflict-safe Git/external-state rollback (`GIT_RECOVERY_CONFLICT` preserving conflicting copies under `.my-workflow-tx/recovery-conflicts/<txId>/`), and universal active-job recovery guard.
+- **Storage Recycle Manager ("存储回收站", `scripts/lib/storage.mjs`)**: Added strictly read-only `scanStorage()` and `cleanStorage({ dryRun: true })`, execution-time `state.lock`-protected live and pending-reset workflow protection (`collectLiveWorkflowProtectionLocked`), creation-to-archival `meta.runStartedAt` retention, `jobs-retention.lock` serialization across both `passed` and `failed` `recordCodingSliceResult` calls, lock-owned `reconcileLocked()`, explicit `hasJobSelector` exclusion for cache-only / archive-only cleanup, AND intersection of `keepLatestJobs` and `jobsOlderThanDays`, and payload-first `meta.json`-last deletion with retryable lock-failure tracking.
+- **14 MCP Tools & Extended Installer CLI**: Added app-only `workflow_app_update` and `workflow_app_storage` MCP tools (`EXPECTED_MCP_TOOL_COUNT` updated from `12` to `14`), `appearance` support on settings save/reset, and `node scripts/install.mjs update` / `storage` CLI subcommands.
+
+### Changed
+
+- **Version bumped to `3.0.0`** across `package.json`, `package-lock.json`, `plugin.json`, `mcp/server.mjs`, `mcp/ui/app.js`, `mcp/ui/settings.js`, `sidecars/workflow_panel/server-core.mjs`, and docs.
+
 ## [2.5.1] - 2026-12-21
 
 ### Fixed

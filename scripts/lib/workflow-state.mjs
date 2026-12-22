@@ -508,6 +508,104 @@ function findPendingArchiveEntries(stateDir) {
   return pending;
 }
 
+const CONV_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function collectStateJobReferences(state) {
+  const refs = new Set();
+  if (!state || typeof state !== "object") return refs;
+  const add = (id) => {
+    if (typeof id === "string" && id.trim()) refs.add(id.trim());
+  };
+  add(state.planParentJobId);
+  add(state.codeParentJobId);
+  if (state.activeAudits && typeof state.activeAudits === "object") {
+    for (const entry of Object.values(state.activeAudits)) {
+      add(entry?.jobId);
+    }
+  }
+  if (state.codingPhase?.slices && typeof state.codingPhase.slices === "object") {
+    for (const entry of Object.values(state.codingPhase.slices)) {
+      add(entry?.jobId);
+    }
+  }
+  if (Array.isArray(state.reviews)) {
+    for (const rec of state.reviews) {
+      add(rec?.jobId);
+    }
+  }
+  if (Array.isArray(state.history)) {
+    for (const rec of state.history) {
+      add(rec?.jobId);
+    }
+  }
+  return refs;
+}
+
+function addProtectionFromStateFile(statePath, referencedJobIds, liveRunStartedAts) {
+  const st = lstatOrNull(statePath);
+  if (!st || st.isSymbolicLink() || !st.isFile()) return;
+  const parsed = normalizeState(JSON.parse(fs.readFileSync(statePath, "utf8")));
+  for (const jobId of collectStateJobReferences(parsed)) {
+    referencedJobIds.add(jobId);
+  }
+  if (typeof parsed.runStartedAt === "string" && parsed.runStartedAt) {
+    liveRunStartedAts.add(parsed.runStartedAt);
+  }
+  if (typeof parsed.codingPhase?.runStartedAt === "string" && parsed.codingPhase.runStartedAt) {
+    liveRunStartedAts.add(parsed.codingPhase.runStartedAt);
+  }
+}
+
+function collectSingleWorkflowDirProtection(wfDir, referencedJobIds, liveRunStartedAts) {
+  addProtectionFromStateFile(path.join(wfDir, "state.json"), referencedJobIds, liveRunStartedAts);
+  for (const pending of findPendingArchiveEntries(wfDir)) {
+    addProtectionFromStateFile(path.join(pending.dir, "state.json"), referencedJobIds, liveRunStartedAts);
+  }
+}
+
+function listSafeWorkflowDirs(brainRoot) {
+  if (!brainRoot) return [];
+  const rootStat = lstatOrNull(brainRoot);
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
+  const realBrainRoot = fs.realpathSync(brainRoot);
+  const dirs = [];
+  for (const entry of fs.readdirSync(brainRoot, { withFileTypes: true })) {
+    if (entry.isSymbolicLink() || !entry.isDirectory() || !CONV_UUID_RE.test(entry.name)) continue;
+    const wfDir = path.join(brainRoot, entry.name, "workflow");
+    const wfStat = lstatOrNull(wfDir);
+    if (!wfStat || wfStat.isSymbolicLink() || !wfStat.isDirectory()) continue;
+    if (!isWithinRoot(realBrainRoot, fs.realpathSync(wfDir))) continue;
+    dirs.push(wfDir);
+  }
+  dirs.sort();
+  return dirs;
+}
+
+// Read-only protection scan for storage preview (zero locks, zero disk writes).
+export function collectLiveWorkflowProtection(brainRoot) {
+  const referencedJobIds = new Set();
+  const liveRunStartedAts = new Set();
+  for (const wfDir of listSafeWorkflowDirs(brainRoot)) {
+    collectSingleWorkflowDirProtection(wfDir, referencedJobIds, liveRunStartedAts);
+  }
+  return { referencedJobIds, liveRunStartedAts };
+}
+
+// Execution-time protection scan (caller holds jobs-retention.lock level 6; acquires state.lock level 7 sequentially).
+export async function collectLiveWorkflowProtectionLocked(brainRoot, { timeoutMs = LOCK_TIMEOUT_MS } = {}) {
+  const referencedJobIds = new Set();
+  const liveRunStartedAts = new Set();
+  for (const wfDir of listSafeWorkflowDirs(brainRoot)) {
+    const lock = await acquireLock({ dir: wfDir, lockName: "state.lock", timeoutMs });
+    try {
+      collectSingleWorkflowDirProtection(wfDir, referencedJobIds, liveRunStartedAts);
+    } finally {
+      releaseDirLockIfOwned(lock);
+    }
+  }
+  return { referencedJobIds, liveRunStartedAts };
+}
+
 export function resolvePreCommitResetDir(stateDir, state = null) {
   if (!fs.existsSync(stateDir)) return null;
   const pendingEntries = findPendingArchiveEntries(stateDir).sort((a, b) => a.name.localeCompare(b.name));
@@ -711,6 +809,19 @@ export function resolveCommittedArchiveEntry(stateDir, archiveId) {
   };
 }
 
+const ARCHIVE_STAMP_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z-/;
+
+function resolveArchiveCreatedAt(archiveName, dirStat) {
+  const m = ARCHIVE_STAMP_PREFIX_RE.exec(archiveName);
+  if (m) {
+    const iso = `${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`;
+    if (Number.isFinite(Date.parse(iso))) {
+      return iso;
+    }
+  }
+  return new Date(dirStat.mtimeMs).toISOString();
+}
+
 export function listCommittedArchiveEntries(stateDir, _currentState = null) {
   if (!stateDir || !fs.existsSync(stateDir)) return [];
   const archiveRoot = resolveContainedSubpathOrNull(stateDir, "archive");
@@ -732,7 +843,8 @@ export function listCommittedArchiveEntries(stateDir, _currentState = null) {
     }
     const activeStage = parsed?.activeStage || "intake";
     const meta = stageMeta(activeStage);
-    const updatedAt = parsed?.updatedAt || new Date(dirStat.mtimeMs).toISOString();
+    const archivedAt = resolveArchiveCreatedAt(entry.name, dirStat);
+    const updatedAt = parsed?.updatedAt || archivedAt;
     let planHeading = "";
     if (hasPlan && planPath) {
       try {
@@ -747,7 +859,7 @@ export function listCommittedArchiveEntries(stateDir, _currentState = null) {
       dir,
       title: planHeading || parsed?.stageNote || `归档 ${entry.name.slice(-8)}`,
       updatedAt,
-      archivedAt: updatedAt,
+      archivedAt,
       runStartedAt: parsed?.runStartedAt || null,
       activeStage,
       stageLabel: meta.label,
@@ -1885,94 +1997,111 @@ export async function recordCodingSliceResult(
     err.exitCode = 1;
     throw err;
   }
-  return mutateState(stateDir, (s) => {
-    const now = new Date().toISOString();
-    const codingPhase = s.codingPhase;
-    if (!codingPhase || !codingPhase.kind || !Object.hasOwn(codingPhase.slices, sliceId)) {
-      const err = new Error(
-        `CODING_GATE_ERROR: Coding slice "${sliceId}" is not initialized in codingPhase.slices.`
-      );
-      err.code = "CODING_GATE_ERROR";
-      err.exitCode = 1;
-      throw err;
-    }
+  const effectiveJobId = typeof jobId === "string" && jobId.trim() ? jobId.trim() : null;
+  let retentionLock = null;
+  if (effectiveJobId && ctx !== undefined) {
+    const resolvedCtx = resolveRuntimeContext(ctx);
+    fs.mkdirSync(resolvedCtx.storeDir, { recursive: true, mode: 0o700 });
+    retentionLock = await acquireLock({
+      dir: resolvedCtx.storeDir,
+      lockName: "jobs-retention.lock",
+      timeoutMs: ctx?.timeoutMs ?? LOCK_TIMEOUT_MS
+    });
+  }
+  try {
+    return await mutateState(stateDir, (s) => {
+      const now = new Date().toISOString();
+      const codingPhase = s.codingPhase;
+      if (!codingPhase || !codingPhase.kind || !Object.hasOwn(codingPhase.slices, sliceId)) {
+        const err = new Error(
+          `CODING_GATE_ERROR: Coding slice "${sliceId}" is not initialized in codingPhase.slices.`
+        );
+        err.code = "CODING_GATE_ERROR";
+        err.exitCode = 1;
+        throw err;
+      }
 
-    let verifiedReceipt = null;
-    if (result === "passed") {
-      if (ctx === undefined) {
-        const err = new Error("CODING_GATE_ERROR: ctx is required to verify job metadata for --coding-result passed.");
-        err.code = "CODING_GATE_ERROR";
-        err.exitCode = 1;
-        throw err;
-      }
-      if (!jobId) {
-        const err = new Error("CODING_GATE_ERROR: Missing required flag --job-id for --coding-result passed.");
-        err.code = "CODING_GATE_ERROR";
-        err.exitCode = 1;
-        throw err;
-      }
-      const meta = readMeta(jobId, ctx);
-      if (!meta || meta.status !== "completed" || meta.exitCode !== 0) {
-        const err = new Error(`CODING_GATE_ERROR: Job "${jobId}" is not completed with exitCode=0.`);
-        err.code = "CODING_GATE_ERROR";
-        err.exitCode = 1;
-        throw err;
-      }
-      if (codingPhase.runStartedAt && meta.createdAt && meta.createdAt < codingPhase.runStartedAt) {
-        const err = new Error(`CODING_GATE_ERROR: Job "${jobId}" predates current codingPhase.runStartedAt.`);
-        err.code = "CODING_GATE_ERROR";
-        err.exitCode = 1;
-        throw err;
-      }
-      if (codingPhase.kind === "external_provider" && codingPhase.routeIdentity) {
-        const id = codingPhase.routeIdentity;
-        if (
-          meta.providerId !== id.providerId ||
-          (meta.baseUrl ?? null) !== (id.baseUrl ?? null) ||
-          meta.engine !== id.engine ||
-          meta.model !== id.model ||
-          meta.effort !== id.effort
-        ) {
-          const err = new Error(
-            `CODING_GATE_ERROR: Job "${jobId}" route identity does not match codingPhase.routeIdentity.`
-          );
+      let verifiedReceipt = null;
+      if (result === "passed") {
+        if (ctx === undefined) {
+          const err = new Error("CODING_GATE_ERROR: ctx is required to verify job metadata for --coding-result passed.");
           err.code = "CODING_GATE_ERROR";
           err.exitCode = 1;
           throw err;
         }
-        const receipt = meta.integrationReceipt;
-        if (
-          !receipt ||
-          receipt.sliceId !== sliceId ||
-          receipt.jobId !== jobId ||
-          receipt.runStartedAt !== codingPhase.runStartedAt ||
-          !Array.isArray(receipt.allowedFiles) ||
-          receipt.allowedFiles.length === 0 ||
-          typeof receipt.integratedAt !== "string" ||
-          !receipt.integratedAt
-        ) {
-          const err = new Error(`CODING_GATE_ERROR: Job "${jobId}" is missing a valid matching integrationReceipt.`);
+        if (!effectiveJobId) {
+          const err = new Error("CODING_GATE_ERROR: Missing required flag --job-id for --coding-result passed.");
           err.code = "CODING_GATE_ERROR";
           err.exitCode = 1;
           throw err;
         }
-        verifiedReceipt = receipt;
+        const meta = readMeta(effectiveJobId, ctx);
+        if (!meta || meta.status !== "completed" || meta.exitCode !== 0) {
+          const err = new Error(`CODING_GATE_ERROR: Job "${effectiveJobId}" is not completed with exitCode=0.`);
+          err.code = "CODING_GATE_ERROR";
+          err.exitCode = 1;
+          throw err;
+        }
+        if (codingPhase.runStartedAt && meta.createdAt && meta.createdAt < codingPhase.runStartedAt) {
+          const err = new Error(`CODING_GATE_ERROR: Job "${effectiveJobId}" predates current codingPhase.runStartedAt.`);
+          err.code = "CODING_GATE_ERROR";
+          err.exitCode = 1;
+          throw err;
+        }
+        if (codingPhase.kind === "external_provider" && codingPhase.routeIdentity) {
+          const id = codingPhase.routeIdentity;
+          if (
+            meta.providerId !== id.providerId ||
+            (meta.baseUrl ?? null) !== (id.baseUrl ?? null) ||
+            meta.engine !== id.engine ||
+            meta.model !== id.model ||
+            meta.effort !== id.effort
+          ) {
+            const err = new Error(
+              `CODING_GATE_ERROR: Job "${effectiveJobId}" route identity does not match codingPhase.routeIdentity.`
+            );
+            err.code = "CODING_GATE_ERROR";
+            err.exitCode = 1;
+            throw err;
+          }
+          const receipt = meta.integrationReceipt;
+          if (
+            !receipt ||
+            receipt.sliceId !== sliceId ||
+            receipt.jobId !== effectiveJobId ||
+            receipt.runStartedAt !== codingPhase.runStartedAt ||
+            !Array.isArray(receipt.allowedFiles) ||
+            receipt.allowedFiles.length === 0 ||
+            typeof receipt.integratedAt !== "string" ||
+            !receipt.integratedAt
+          ) {
+            const err = new Error(`CODING_GATE_ERROR: Job "${effectiveJobId}" is missing a valid matching integrationReceipt.`);
+            err.code = "CODING_GATE_ERROR";
+            err.exitCode = 1;
+            throw err;
+          }
+          verifiedReceipt = receipt;
+        }
       }
-    }
 
-    const entry = {
-      status: result,
-      jobId: jobId || null,
-      updatedAt: now
-    };
-    if (result === "passed" && verifiedReceipt) {
-      entry.integrationReceipt = structuredClone(verifiedReceipt);
+      const entry = {
+        status: result,
+        jobId: effectiveJobId,
+        updatedAt: now
+      };
+      if (result === "passed" && verifiedReceipt) {
+        entry.integrationReceipt = structuredClone(verifiedReceipt);
+      }
+      codingPhase.slices[sliceId] = entry;
+      codingPhase.updatedAt = now;
+      if (note) s.stageNote = note;
+      appendHistory(s, { at: now, event: "coding_slice", sliceId, status: result, jobId: entry.jobId });
+    });
+  } finally {
+    if (retentionLock) {
+      releaseDirLockIfOwned(retentionLock);
     }
-    codingPhase.slices[sliceId] = entry;
-    codingPhase.updatedAt = now;
-    if (note) s.stageNote = note;
-    appendHistory(s, { at: now, event: "coding_slice", sliceId, status: result, jobId: entry.jobId });
-  });
+  }
 }
 
 export async function resetWorkflowState(

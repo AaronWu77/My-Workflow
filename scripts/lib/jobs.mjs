@@ -76,6 +76,18 @@ export async function mutateJobMeta(id, ctx, fn, { timeoutMs = 5000, jobsRoot: o
 
 export function readMetaUncached(id, ctx, overrideJobsRoot = null) {
   const metaPath = paths(id, ctx, overrideJobsRoot).meta;
+  let st;
+  try {
+    st = fs.lstatSync(metaPath);
+  } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return null;
+    throw err;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    const err = new Error(`Refusing to read symlinked or non-file job metadata at ${metaPath}.`);
+    err.code = "INVALID_JOB_META";
+    throw err;
+  }
   let raw;
   try {
     raw = fs.readFileSync(metaPath, "utf8");
@@ -83,7 +95,18 @@ export function readMetaUncached(id, ctx, overrideJobsRoot = null) {
     if (err?.code === "ENOENT") return null;
     throw err;
   }
-  return JSON.parse(raw);
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    const err = new Error(`Invalid job metadata object for "${id}".`);
+    err.code = "INVALID_JOB_META";
+    throw err;
+  }
+  if (parsed.id !== undefined && parsed.id !== id) {
+    const err = new Error(`Job metadata id mismatch: expected "${id}", got "${String(parsed.id)}".`);
+    err.code = "INVALID_JOB_META";
+    throw err;
+  }
+  return parsed;
 }
 
 function writeMetaUnlocked(id, meta, ctx, overrideJobsRoot = null) {
@@ -94,30 +117,42 @@ function writeMetaUnlocked(id, meta, ctx, overrideJobsRoot = null) {
 }
 
 export function createJob(meta, ctx) {
-  return withJobLockSync(meta.id, ctx, () => {
-    const existing = readMetaUncached(meta.id, ctx);
-    if (existing && (existing.status === "cancelling" || existing.status === "cancelled")) {
-      return existing;
-    }
-    const now = new Date().toISOString();
-    const record = {
-      status: "starting",
-      phase: "queued",
-      createdAt: now,
-      updatedAt: now,
-      ownerPid: process.pid,
-      pid: null,
-      pgid: null,
-      winJobName: null,
-      childPid: null,
-      childPgid: null,
-      childWinJobName: null,
-      exitCode: null,
-      ...meta
-    };
-    writeMetaUnlocked(meta.id, record, ctx);
-    return record;
+  const timeoutMs = ctx?.timeoutMs ?? 10000;
+  const resolvedCtx = resolveRuntimeContext(ctx);
+  fs.mkdirSync(resolvedCtx.storeDir, { recursive: true, mode: 0o700 });
+  const admissionLock = acquireLockSync({
+    dir: resolvedCtx.storeDir,
+    lockName: "update-admission.lock",
+    timeoutMs
   });
+  try {
+    return withJobLockSync(meta.id, resolvedCtx, () => {
+      const existing = readMetaUncached(meta.id, resolvedCtx);
+      if (existing && (existing.status === "cancelling" || existing.status === "cancelled")) {
+        return existing;
+      }
+      const now = new Date().toISOString();
+      const record = {
+        status: "starting",
+        phase: "queued",
+        createdAt: now,
+        updatedAt: now,
+        ownerPid: process.pid,
+        pid: null,
+        pgid: null,
+        winJobName: null,
+        childPid: null,
+        childPgid: null,
+        childWinJobName: null,
+        exitCode: null,
+        ...meta
+      };
+      writeMetaUnlocked(meta.id, record, resolvedCtx);
+      return record;
+    });
+  } finally {
+    releaseDirLockIfOwned(admissionLock);
+  }
 }
 
 export function discardQueuedJob(id, ctx) {
@@ -434,36 +469,95 @@ function commitCancelledJobLocked(id, meta, p, ctx, { finishedAt = null, jobsRoo
   return meta;
 }
 
+export function inspectJobLivenessReadOnly(meta, opts = {}) {
+  if (!meta || typeof meta !== "object") {
+    return { activeStatus: false, processAlive: false, staleActive: false };
+  }
+  const activeStatus = isActiveStatus(meta.status);
+  if (!activeStatus) {
+    return { activeStatus: false, processAlive: false, staleActive: false };
+  }
+  const processAlive = isJobProcessesAlive(meta, opts);
+  return { activeStatus: true, processAlive, staleActive: !processAlive };
+}
+
+export function listActiveJobIdsReadOnly(ctx, opts = {}) {
+  const overrideJobsRoot = opts.jobsRoot ?? null;
+  const root = jobsRoot(ctx, overrideJobsRoot);
+  let entries;
+  try {
+    entries = fs.readdirSync(root);
+  } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return [];
+    throw err;
+  }
+  const activeIds = [];
+  for (const id of entries.sort()) {
+    if (!JOB_ID_RE.test(id)) continue;
+    let st;
+    try {
+      st = fs.lstatSync(path.join(root, id));
+    } catch (err) {
+      if (err?.code === "ENOENT") continue;
+      throw err;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) continue;
+    const meta = readMetaUncached(id, ctx, overrideJobsRoot);
+    if (!meta) continue;
+    const liveness = inspectJobLivenessReadOnly(meta, opts);
+    if (liveness.activeStatus && liveness.processAlive) {
+      activeIds.push(id);
+    }
+  }
+  return activeIds;
+}
+
+/** Reconcile a stale active job. Caller MUST already hold job.lock (level 8). */
+export function reconcileLocked(meta, p, ctx, opts = {}) {
+  if (!isActiveStatus(meta.status)) return meta;
+  const lockedJobId = path.basename(p.dir);
+  if (meta.id !== undefined && meta.id !== lockedJobId) {
+    const err = new Error(`Job metadata id mismatch under lock: expected "${lockedJobId}", got "${String(meta.id)}".`);
+    err.code = "INVALID_JOB_META";
+    throw err;
+  }
+  const overrideJobsRoot = opts.jobsRoot ?? null;
+  const latest = readMetaUncached(lockedJobId, ctx, overrideJobsRoot);
+  if (!latest) return null;
+  if (!isActiveStatus(latest.status)) {
+    Object.assign(meta, latest);
+    return latest;
+  }
+  if (isJobProcessesAlive(latest, opts)) {
+    Object.assign(meta, latest);
+    return latest;
+  }
+  const logStat = statOf(p.log);
+  const updMs = Date.parse(latest.updatedAt || "") || 0;
+  const bestMs = Math.max(updMs, logStat.size > 0 ? logStat.mtime : 0);
+  const inferredFinishedAt = bestMs > 0 ? new Date(bestMs).toISOString() : new Date().toISOString();
+  if (latest.status === "cancelling") {
+    commitCancelledJobLocked(lockedJobId, latest, p, ctx, {
+      finishedAt: inferredFinishedAt,
+      jobsRoot: overrideJobsRoot
+    });
+  } else {
+    latest.status = "failed";
+    latest.phase = "process exited without reporting completion";
+    if (!latest.finishedAt) {
+      latest.finishedAt = inferredFinishedAt;
+    }
+    writeMetaUnlocked(lockedJobId, latest, ctx, overrideJobsRoot);
+  }
+  Object.assign(meta, latest);
+  return latest;
+}
+
 /** If a job claims to be active but all managed processes are gone, reconcile it under job.lock. */
 export function reconcile(meta, ctx, opts = {}) {
   if (!isActiveStatus(meta.status)) return meta;
-  return withJobLockSync(meta.id, ctx, (p) => {
-    const latest = readMetaUncached(meta.id, ctx);
-    if (!latest) return null;
-    if (!isActiveStatus(latest.status)) {
-      Object.assign(meta, latest);
-      return latest;
-    }
-    if (isJobProcessesAlive(latest, opts)) {
-      Object.assign(meta, latest);
-      return latest;
-    }
-    const logStat = statOf(p.log);
-    const updMs = Date.parse(latest.updatedAt || "") || 0;
-    const bestMs = Math.max(updMs, logStat.size > 0 ? logStat.mtime : 0);
-    const inferredFinishedAt = bestMs > 0 ? new Date(bestMs).toISOString() : new Date().toISOString();
-    if (latest.status === "cancelling") {
-      commitCancelledJobLocked(latest.id, latest, p, ctx, { finishedAt: inferredFinishedAt });
-    } else {
-      latest.status = "failed";
-      latest.phase = "process exited without reporting completion";
-      if (!latest.finishedAt) {
-        latest.finishedAt = inferredFinishedAt;
-      }
-      writeMetaUnlocked(latest.id, latest, ctx);
-    }
-    Object.assign(meta, latest);
-    return latest;
+  return withJobLockSync(meta.id, ctx, (p) => reconcileLocked(meta, p, ctx, opts), {
+    jobsRoot: opts.jobsRoot ?? null
   });
 }
 

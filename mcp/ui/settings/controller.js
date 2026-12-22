@@ -3,6 +3,7 @@ import {
   applyHostStyleVariables
 } from "@modelcontextprotocol/ext-apps";
 import {
+  APPEARANCE_DEFAULTS,
   DEFAULT_PROVIDER_PRESETS,
   DEFAULT_SETTINGS,
   EXTERNAL_PROVIDER_PREFIX,
@@ -22,7 +23,126 @@ import {
   providerSupportsModel
 } from "./validation.js";
 
+const VALID_APPEARANCE_MATERIALS = new Set(["matte", "liquid-glass"]);
+const VALID_APPEARANCE_BACKGROUNDS = new Set(["none", "topo-contour"]);
+const VALID_APPEARANCE_PALETTES = new Set(["slate", "neutral", "sand", "mauve"]);
+
+function normalizeAppearance(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  return {
+    surfaceMaterial: VALID_APPEARANCE_MATERIALS.has(src.surfaceMaterial)
+      ? src.surfaceMaterial
+      : APPEARANCE_DEFAULTS.surfaceMaterial,
+    backgroundEffect: VALID_APPEARANCE_BACKGROUNDS.has(src.backgroundEffect)
+      ? src.backgroundEffect
+      : APPEARANCE_DEFAULTS.backgroundEffect,
+    palette: VALID_APPEARANCE_PALETTES.has(src.palette)
+      ? src.palette
+      : APPEARANCE_DEFAULTS.palette
+  };
+}
+
+function validateAppearancePatch(partial) {
+  if (!isPlainObject(partial)) return null;
+  const out = {};
+  if (partial.surfaceMaterial !== undefined) {
+    if (!VALID_APPEARANCE_MATERIALS.has(partial.surfaceMaterial)) return null;
+    out.surfaceMaterial = partial.surfaceMaterial;
+  }
+  if (partial.backgroundEffect !== undefined) {
+    if (!VALID_APPEARANCE_BACKGROUNDS.has(partial.backgroundEffect)) return null;
+    out.backgroundEffect = partial.backgroundEffect;
+  }
+  if (partial.palette !== undefined) {
+    if (!VALID_APPEARANCE_PALETTES.has(partial.palette)) return null;
+    out.palette = partial.palette;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function parseColorLuminance(raw) {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim().toLowerCase();
+  if (!s) return null;
+  let r;
+  let g;
+  let b;
+  const hex3 = s.match(/^#([0-9a-f]{3})$/);
+  const hex6 = s.match(/^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/);
+  const rgb = s.match(/^rgba?\(\s*([0-9.]+)[,\s]+([0-9.]+)[,\s]+([0-9.]+)/);
+  const srgb = s.match(/^color\(\s*srgb\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)/);
+  if (hex3) {
+    r = parseInt(hex3[1][0] + hex3[1][0], 16) / 255;
+    g = parseInt(hex3[1][1] + hex3[1][1], 16) / 255;
+    b = parseInt(hex3[1][2] + hex3[1][2], 16) / 255;
+  } else if (hex6) {
+    r = parseInt(hex6[1].slice(0, 2), 16) / 255;
+    g = parseInt(hex6[1].slice(2, 4), 16) / 255;
+    b = parseInt(hex6[1].slice(4, 6), 16) / 255;
+  } else if (rgb) {
+    r = Math.min(1, Math.max(0, Number(rgb[1]) / 255));
+    g = Math.min(1, Math.max(0, Number(rgb[2]) / 255));
+    b = Math.min(1, Math.max(0, Number(rgb[3]) / 255));
+  } else if (srgb) {
+    r = Math.min(1, Math.max(0, Number(srgb[1])));
+    g = Math.min(1, Math.max(0, Number(srgb[2])));
+    b = Math.min(1, Math.max(0, Number(srgb[3])));
+  } else {
+    return null;
+  }
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function resolveHostTheme(ctx, doc, win) {
+  if (ctx?.theme === "dark" || ctx?.theme === "light") {
+    return { theme: ctx.theme, explicit: true };
+  }
+  const varRaw =
+    ctx?.styles?.variables?.["--color-background-primary"] ??
+    win?.getComputedStyle?.(doc?.documentElement)?.getPropertyValue?.("--color-background-primary") ??
+    "";
+  const lum = parseColorLuminance(varRaw);
+  if (lum !== null) {
+    return { theme: lum < 0.5 ? "dark" : "light", explicit: true };
+  }
+  const prefersDark = Boolean(win?.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
+  return { theme: prefersDark ? "dark" : "light", explicit: false };
+}
+
+/**
+ * Synchronize Control Center theme from host `ctx.theme`, falling back to
+ * `--color-background-primary` luminance and `prefers-color-scheme`.
+ */
+export function syncSettingsTheme({
+  ctx = null,
+  doc = globalThis.document,
+  win = globalThis.window,
+  applyTheme = applyDocumentTheme
+} = {}) {
+  const { theme } = resolveHostTheme(ctx, doc, win);
+  if (typeof applyTheme === "function") {
+    applyTheme(theme);
+  }
+  const root = doc?.documentElement;
+  if (root) {
+    root.setAttribute?.("data-theme", theme);
+    if (root.dataset) root.dataset.theme = theme;
+    root.style?.setProperty?.("color-scheme", theme);
+  }
+  return theme;
+}
+
+function formatStorageBytes(bytes) {
+  const v = Number(bytes || 0);
+  if (!Number.isFinite(v) || v <= 0) return "0B";
+  if (v < 1024) return `${Math.round(v)}B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1).replace(/\.0$/, "")}KB`;
+  return `${(v / (1024 * 1024)).toFixed(1).replace(/\.0$/, "")}MB`;
+}
+
 function settingsEqual(a, b) {
+  const appA = normalizeAppearance(a.appearance);
+  const appB = normalizeAppearance(b.appearance);
   return (
     a.reviewPolicies.plan === b.reviewPolicies.plan &&
     a.reviewPolicies.code === b.reviewPolicies.code &&
@@ -33,7 +153,10 @@ function settingsEqual(a, b) {
     a.codexOverrides.plan.effort === b.codexOverrides.plan.effort &&
     a.codexOverrides.code.provider === b.codexOverrides.code.provider &&
     a.codexOverrides.code.model === b.codexOverrides.code.model &&
-    a.codexOverrides.code.effort === b.codexOverrides.code.effort
+    a.codexOverrides.code.effort === b.codexOverrides.code.effort &&
+    appA.surfaceMaterial === appB.surfaceMaterial &&
+    appA.backgroundEffect === appB.backgroundEffect &&
+    appA.palette === appB.palette
   );
 }
 
@@ -42,9 +165,9 @@ function mergePatch(base, incoming) {
   if (!incoming) return structuredClone(base);
   const out = structuredClone(base);
   for (const [k, v] of Object.entries(incoming)) {
-    if (k === "swarm" && isPlainObject(v)) {
-      out.swarm = isPlainObject(out.swarm)
-        ? { ...out.swarm, ...structuredClone(v) }
+    if ((k === "swarm" || k === "appearance") && isPlainObject(v)) {
+      out[k] = isPlainObject(out[k])
+        ? { ...out[k], ...structuredClone(v) }
         : structuredClone(v);
     } else if (isPlainObject(v) && isPlainObject(out[k])) {
       out[k] = mergePatch(out[k], v);
@@ -78,6 +201,15 @@ function diffSettings(saved, draft) {
       if (!patch.codexOverrides) patch.codexOverrides = {};
       patch.codexOverrides[mode] = modePatch;
     }
+  }
+  const appDraft = normalizeAppearance(draft.appearance);
+  const appSaved = normalizeAppearance(saved.appearance);
+  const appPatch = {};
+  if (appDraft.surfaceMaterial !== appSaved.surfaceMaterial) appPatch.surfaceMaterial = appDraft.surfaceMaterial;
+  if (appDraft.backgroundEffect !== appSaved.backgroundEffect) appPatch.backgroundEffect = appDraft.backgroundEffect;
+  if (appDraft.palette !== appSaved.palette) appPatch.palette = appDraft.palette;
+  if (Object.keys(appPatch).length > 0) {
+    patch.appearance = appPatch;
   }
   return Object.keys(patch).length > 0 ? patch : null;
 }
@@ -298,6 +430,25 @@ export function createSettingsController({
     providerError: null,
     providerNotice: "",
     providerTestResults: {},
+    appearanceDrawerOpen: false,
+    updateDrawerOpen: false,
+    updateLoading: false,
+    updateApplying: false,
+    updateError: null,
+    updateInfo: null,
+    updateResult: null,
+    updateConfirmArmed: false,
+    storageLoading: false,
+    storageCleaning: false,
+    storageError: null,
+    storageScan: null,
+    storageNotice: "",
+    storageLastResult: null,
+    storageSelectedJobs: {},
+    storageSelectedArchives: {},
+    storageSelectedCaches: false,
+    storageExpanded: false,
+    storageConfirmPending: null,
     disposed: false
   };
 
@@ -308,6 +459,9 @@ export function createSettingsController({
   let loadSeq = 0;
   let catalogFreshnessEpoch = 0;
   let mutationEpoch = 0;
+  let updateCheckSeq = 0;
+  let storageScanSeq = 0;
+  const cleanups = [];
   let usageInFlight = false;
   let usagePollTimer = null;
   let usageNoticeTimer = null;
@@ -454,6 +608,7 @@ export function createSettingsController({
     catalogFreshnessEpoch++;
     const normalizedSettings = structuredClone(sc.settings);
     normalizedSettings.swarm = normalizeSwarmSettings(normalizedSettings.swarm);
+    normalizedSettings.appearance = normalizeAppearance(normalizedSettings.appearance);
     const prevWorkerModel = state.draftSettings?.swarm.workerModel;
     const keepCustomEditing =
       state.customSwarmMode &&
@@ -1630,6 +1785,435 @@ export function createSettingsController({
     syncUsagePollingState({ catchUp: state.activeTab === "usage" && Boolean(state.usageSnapshot) });
   }
 
+  function addCleanup(fn) {
+    if (typeof fn === "function") {
+      cleanups.push(fn);
+    }
+  }
+
+  function updateAppearance(partial) {
+    if (!state.draftSettings) return Promise.resolve(false);
+    const clean = validateAppearancePatch(partial);
+    if (!clean) return Promise.resolve(false);
+    const current = normalizeAppearance(state.draftSettings.appearance);
+    state.draftSettings.appearance = { ...current, ...clean };
+    return enqueuePatch({ appearance: clean });
+  }
+
+  function toggleAppearanceDrawer(force) {
+    const next = force === undefined ? !state.appearanceDrawerOpen : Boolean(force);
+    state.appearanceDrawerOpen = next;
+    if (next) state.updateDrawerOpen = false;
+    onRender(state);
+  }
+
+  function toggleUpdateDrawer(force, { autoCheck = true } = {}) {
+    const next = force === undefined ? !state.updateDrawerOpen : Boolean(force);
+    state.updateDrawerOpen = next;
+    if (next) {
+      state.appearanceDrawerOpen = false;
+      onRender(state);
+      if (autoCheck && !state.updateInfo && !state.updateLoading && !state.disposed) {
+        void checkUpdate({ force: false });
+      }
+      return;
+    }
+    state.updateConfirmArmed = false;
+    onRender(state);
+  }
+
+  function setUpdateConfirmArmed(armed) {
+    state.updateConfirmArmed = Boolean(armed);
+    onRender(state);
+  }
+
+  async function checkUpdate({ force = false } = {}) {
+    if (state.disposed) return null;
+    const seq = ++updateCheckSeq;
+    const prevVersion = state.updateInfo?.latestVersion ?? state.updateInfo?.cachedRemote?.latestVersion ?? null;
+    state.updateLoading = true;
+    state.updateError = null;
+    onRender(state);
+
+    let res;
+    try {
+      res = await app.callServerTool({
+        name: "workflow_app_update",
+        arguments: { action: "check", force: Boolean(force) }
+      });
+    } catch (err) {
+      if (state.disposed || seq !== updateCheckSeq) return null;
+      state.updateLoading = false;
+      state.updateError = err?.message || "检查更新失败";
+      state.updateConfirmArmed = false;
+      onRender(state);
+      return null;
+    }
+
+    if (state.disposed || seq !== updateCheckSeq) return null;
+    state.updateLoading = false;
+    if (res?.isError) {
+      state.updateError = res?.content?.[0]?.text || "检查更新失败";
+      state.updateConfirmArmed = false;
+      onRender(state);
+      return null;
+    }
+    const sc = res?.structuredContent;
+    state.updateInfo = sc && typeof sc === "object" ? sc : null;
+    const nextVersion = state.updateInfo?.latestVersion ?? state.updateInfo?.cachedRemote?.latestVersion ?? null;
+    if (
+      (!state.updateInfo?.canApply && !state.updateInfo?.canRecover) ||
+      (prevVersion && nextVersion && prevVersion !== nextVersion)
+    ) {
+      state.updateConfirmArmed = false;
+    }
+    onRender(state);
+    return state.updateInfo;
+  }
+
+  async function recoverUpdate() {
+    if (state.disposed || state.updateApplying) return null;
+    if (!state.updateConfirmArmed) {
+      state.updateConfirmArmed = true;
+      onRender(state);
+      return null;
+    }
+    state.updateApplying = true;
+    state.updateError = null;
+    state.updateConfirmArmed = false;
+    onRender(state);
+
+    let res;
+    try {
+      res = await app.callServerTool({
+        name: "workflow_app_update",
+        arguments: { action: "recover" }
+      });
+    } catch (err) {
+      if (state.disposed) return null;
+      state.updateApplying = false;
+      state.updateError = err?.message || "恢复中断事务失败";
+      onRender(state);
+      return null;
+    }
+
+    if (state.disposed) return null;
+    state.updateApplying = false;
+    const sc = res?.structuredContent;
+    if (res?.isError || !sc || typeof sc !== "object" || sc.ok !== true) {
+      const baseMsg = res?.isError
+        ? sc?.message || sc?.error || res?.content?.[0]?.text || "恢复中断事务失败"
+        : sc?.message || sc?.error || "恢复响应格式无效（缺少有效结果）";
+      const extra = [];
+      if (Array.isArray(sc?.conflictingPaths) && sc.conflictingPaths.length > 0) {
+        extra.push(`冲突文件: ${sc.conflictingPaths.join(", ")}`);
+      }
+      if (sc?.conflictDir) {
+        extra.push(`已备份至: ${sc.conflictDir}`);
+      }
+      state.updateError = extra.length > 0 ? `${baseMsg}（${extra.join("；")}）` : baseMsg;
+      onRender(state);
+      return sc || null;
+    }
+    onRender(state);
+    await Promise.all([loadSettings({ silent: true }), checkUpdate({ force: true })]);
+    return sc;
+  }
+
+  async function applyUpdate() {
+    if (state.disposed || state.updateApplying) return null;
+    if (!state.updateConfirmArmed) {
+      state.updateConfirmArmed = true;
+      onRender(state);
+      return null;
+    }
+    const targetVersion =
+      state.updateInfo?.latestVersion ?? state.updateInfo?.cachedRemote?.latestVersion ?? undefined;
+    state.updateApplying = true;
+    state.updateError = null;
+    state.updateConfirmArmed = false;
+    onRender(state);
+
+    let res;
+    try {
+      res = await app.callServerTool({
+        name: "workflow_app_update",
+        arguments: {
+          action: "apply",
+          ...(targetVersion ? { targetVersion } : {})
+        }
+      });
+    } catch (err) {
+      if (state.disposed) return null;
+      state.updateApplying = false;
+      state.updateError = err?.message || "执行更新失败";
+      onRender(state);
+      return null;
+    }
+
+    if (state.disposed) return null;
+    state.updateApplying = false;
+    const sc = res?.structuredContent;
+    if (res?.isError || !sc || typeof sc !== "object" || sc.ok !== true) {
+      const baseMsg = res?.isError
+        ? sc?.message || sc?.error || res?.content?.[0]?.text || "执行更新失败"
+        : sc?.message || sc?.error || "更新响应格式无效（缺少有效结果）";
+      const extra = [];
+      if (Array.isArray(sc?.conflictingPaths) && sc.conflictingPaths.length > 0) {
+        extra.push(`冲突文件: ${sc.conflictingPaths.join(", ")}`);
+      }
+      if (sc?.conflictDir) {
+        extra.push(`已备份至: ${sc.conflictDir}`);
+      }
+      state.updateError = extra.length > 0 ? `${baseMsg}（${extra.join("；")}）` : baseMsg;
+      onRender(state);
+      return sc || null;
+    }
+
+    state.updateResult = sc;
+    if (state.updateInfo) {
+      state.updateInfo = {
+        ...state.updateInfo,
+        canApply: false,
+        canRecover: false,
+        pendingTransaction: false,
+        updateAvailable: false
+      };
+    }
+    onRender(state);
+    return state.updateResult;
+  }
+
+  function pruneStorageSelections(scan) {
+    const aliveJobs = new Set(
+      (scan?.jobs || [])
+        .filter((j) => !j.protected && j.id)
+        .map((j) => j.id)
+    );
+    for (const id of Object.keys(state.storageSelectedJobs)) {
+      if (!aliveJobs.has(id)) delete state.storageSelectedJobs[id];
+    }
+    const aliveArchives = new Set(
+      (scan?.archives || [])
+        .filter((a) => a.conversationId && a.archiveId)
+        .map((a) => `${a.conversationId}::${a.archiveId}`)
+    );
+    for (const key of Object.keys(state.storageSelectedArchives)) {
+      if (!aliveArchives.has(key)) delete state.storageSelectedArchives[key];
+    }
+    const cacheCount = Array.isArray(scan?.caches) ? scan.caches.length : 0;
+    if (cacheCount === 0) state.storageSelectedCaches = false;
+  }
+
+  async function scanStorage({ silent = false } = {}) {
+    if (state.disposed) return null;
+    const seq = ++storageScanSeq;
+    if (!silent) {
+      state.storageLoading = true;
+      state.storageError = null;
+      onRender(state);
+    }
+
+    let res;
+    try {
+      res = await app.callServerTool({
+        name: "workflow_app_storage",
+        arguments: { action: "scan" }
+      });
+    } catch (err) {
+      if (state.disposed || seq !== storageScanSeq) return null;
+      state.storageLoading = false;
+      state.storageError = err?.message || "扫描存储失败";
+      onRender(state);
+      return null;
+    }
+
+    if (state.disposed || seq !== storageScanSeq) return null;
+    state.storageLoading = false;
+    if (res?.isError) {
+      state.storageError = res?.content?.[0]?.text || "扫描存储失败";
+      onRender(state);
+      return null;
+    }
+    const sc = res?.structuredContent;
+    state.storageScan = sc && typeof sc === "object" ? sc : null;
+    state.storageError = null;
+    pruneStorageSelections(state.storageScan);
+    onRender(state);
+    return state.storageScan;
+  }
+
+  function toggleStorageExpanded(force) {
+    state.storageExpanded = force === undefined ? !state.storageExpanded : Boolean(force);
+    onRender(state);
+  }
+
+  function toggleStorageJobSelection(jobId) {
+    if (!jobId) return;
+    const match = (state.storageScan?.jobs || []).find((j) => j.id === jobId);
+    if (match?.protected) return;
+    if (state.storageSelectedJobs[jobId]) {
+      delete state.storageSelectedJobs[jobId];
+    } else {
+      state.storageSelectedJobs[jobId] = true;
+    }
+    state.storageConfirmPending = null;
+    onRender(state);
+  }
+
+  function toggleStorageArchiveSelection(conversationId, archiveId) {
+    if (!conversationId || !archiveId) return;
+    const key = `${conversationId}::${archiveId}`;
+    if (state.storageSelectedArchives[key]) {
+      delete state.storageSelectedArchives[key];
+    } else {
+      state.storageSelectedArchives[key] = { conversationId, archiveId };
+    }
+    state.storageConfirmPending = null;
+    onRender(state);
+  }
+
+  function toggleStorageCachesSelection(force) {
+    state.storageSelectedCaches = force === undefined ? !state.storageSelectedCaches : Boolean(force);
+    state.storageConfirmPending = null;
+    onRender(state);
+  }
+
+  function buildSelectedStorageItemsSpec() {
+    const jobIds = Object.keys(state.storageSelectedJobs);
+    const archives = Object.values(state.storageSelectedArchives);
+    const clearCaches = Boolean(state.storageSelectedCaches);
+    if (jobIds.length === 0 && archives.length === 0 && !clearCaches) return null;
+    return {
+      items: {
+        ...(jobIds.length > 0 ? { jobIds } : {}),
+        ...(archives.length > 0 ? { archives } : {}),
+        ...(clearCaches ? { clearCaches: true } : {})
+      }
+    };
+  }
+
+  async function previewStorageClean(spec) {
+    if (state.disposed || state.storageCleaning) return null;
+    const hasPolicy = isPlainObject(spec?.policy);
+    const hasItems = isPlainObject(spec?.items);
+    if (hasPolicy === hasItems) {
+      state.storageError = "请选择一个清理策略或勾选要清理的项目。";
+      onRender(state);
+      return null;
+    }
+    state.storageLoading = true;
+    state.storageError = null;
+    state.storageConfirmPending = null;
+    onRender(state);
+
+    const args = {
+      action: "clean",
+      dryRun: true,
+      ...(hasPolicy ? { policy: spec.policy } : { items: spec.items })
+    };
+    let res;
+    try {
+      res = await app.callServerTool({
+        name: "workflow_app_storage",
+        arguments: args
+      });
+    } catch (err) {
+      if (state.disposed) return null;
+      state.storageLoading = false;
+      state.storageError = err?.message || "预览清理计划失败";
+      onRender(state);
+      return null;
+    }
+
+    if (state.disposed) return null;
+    state.storageLoading = false;
+    if (res?.isError || res?.structuredContent?.ok === false) {
+      state.storageError = res?.structuredContent?.error || res?.content?.[0]?.text || "预览清理计划失败";
+      onRender(state);
+      return null;
+    }
+    const preview = res?.structuredContent;
+    state.storageConfirmPending = {
+      spec: hasPolicy ? { policy: structuredClone(spec.policy) } : { items: structuredClone(spec.items) },
+      preview
+    };
+    onRender(state);
+    return preview;
+  }
+
+  function cancelStorageClean() {
+    state.storageConfirmPending = null;
+    onRender(state);
+  }
+
+  async function executeStorageClean(spec) {
+    if (state.disposed || state.storageCleaning) return null;
+    if (!state.storageConfirmPending) {
+      if (spec) {
+        await previewStorageClean(spec);
+      }
+      return null;
+    }
+    const pendingSpec = state.storageConfirmPending.spec;
+    const hasPolicy = isPlainObject(pendingSpec?.policy);
+    state.storageCleaning = true;
+    state.storageError = null;
+    state.storageConfirmPending = null;
+    onRender(state);
+
+    const args = {
+      action: "clean",
+      dryRun: false,
+      ...(hasPolicy ? { policy: pendingSpec.policy } : { items: pendingSpec.items })
+    };
+    let res;
+    try {
+      res = await app.callServerTool({
+        name: "workflow_app_storage",
+        arguments: args
+      });
+    } catch (err) {
+      if (state.disposed) return null;
+      state.storageCleaning = false;
+      state.storageError = err?.message || "执行清理失败";
+      onRender(state);
+      return null;
+    }
+
+    if (state.disposed) return null;
+    state.storageCleaning = false;
+    const sc = res?.structuredContent;
+    if (res?.isError || sc?.ok === false) {
+      state.storageError = sc?.error || res?.content?.[0]?.text || "执行清理失败";
+      onRender(state);
+      return null;
+    }
+
+    state.storageLastResult = sc || null;
+    const delJobs = Array.isArray(sc?.deletedJobs) ? sc.deletedJobs.length : 0;
+    const delArchives = Array.isArray(sc?.deletedArchives) ? sc.deletedArchives.length : 0;
+    const delCaches = Array.isArray(sc?.deletedCaches) ? sc.deletedCaches.length : 0;
+    const skippedCount = Array.isArray(sc?.skipped) ? sc.skipped.length : 0;
+    const freedText = formatStorageBytes(sc?.freedBytes || 0);
+    state.storageNotice = `已释放 ${freedText}（删除任务 ${delJobs} · 归档 ${delArchives} · 缓存 ${delCaches}${skippedCount > 0 ? ` · 跳过 ${skippedCount}` : ""}）`;
+    if (delJobs > 0 || delArchives > 0 || delCaches > 0) {
+      state.usageEtag = null;
+    }
+    state.storageSelectedJobs = {};
+    state.storageSelectedArchives = {};
+    state.storageSelectedCaches = false;
+    if (sc?.summaryAfter && typeof sc.summaryAfter === "object") {
+      state.storageScan = sc.summaryAfter;
+      pruneStorageSelections(state.storageScan);
+      onRender(state);
+      return sc;
+    }
+    onRender(state);
+    await scanStorage({ silent: true });
+    return sc;
+  }
+
   function dispose() {
     state.disposed = true;
     clearUsagePollTimer();
@@ -1637,10 +2221,16 @@ export function createSettingsController({
       clearTimer(usageNoticeTimer);
       usageNoticeTimer = null;
     }
+    state.storageConfirmPending = null;
+    state.updateConfirmArmed = false;
     usageDetailEpoch++;
     usageJobDetailInFlight.clear();
     usageJobDetailPendingFinal.clear();
     usageJobDetailStatusAtFetch.clear();
+    for (const fn of cleanups) {
+      fn();
+    }
+    cleanups.length = 0;
   }
 
   return {
@@ -1665,6 +2255,22 @@ export function createSettingsController({
     setActiveTab,
     handleVisibilityChange,
     updateReviewPolicy,
+    updateAppearance,
+    toggleAppearanceDrawer,
+    toggleUpdateDrawer,
+    setUpdateConfirmArmed,
+    checkUpdate,
+    applyUpdate,
+    recoverUpdate,
+    scanStorage,
+    toggleStorageExpanded,
+    toggleStorageJobSelection,
+    toggleStorageArchiveSelection,
+    toggleStorageCachesSelection,
+    buildSelectedStorageItemsSpec,
+    previewStorageClean,
+    cancelStorageClean,
+    executeStorageClean,
     selectSwarmPreset,
     selectSwarmEffort,
     setCustomSwarmInput,
@@ -1680,30 +2286,83 @@ export function createSettingsController({
     discardUnsaved,
     handleToolInput,
     handleToolResult,
+    addCleanup,
     dispose
   };
 }
 
 /**
  * Register host event handlers BEFORE app.connect(), apply host theme/variables,
+ * subscribe to system color-scheme changes (cleaned up on controller.dispose()),
  * and immediately load settings via workflow_app_get_settings.
  */
 export async function connectSettingsApp({
   app,
   controller,
   applyTheme = applyDocumentTheme,
-  applyVariables = applyHostStyleVariables
+  applyVariables = applyHostStyleVariables,
+  doc = typeof document !== "undefined" ? document : null,
+  win = typeof window !== "undefined" ? window : null
 }) {
+  let lastHostCtx = null;
+
+  const mergeHostCtx = (prev, incoming) => {
+    if (!incoming || typeof incoming !== "object") return prev;
+    const prevVars = prev?.styles?.variables;
+    const nextVars = incoming?.styles?.variables;
+    const mergedVars =
+      prevVars || nextVars
+        ? { ...(prevVars || {}), ...(nextVars || {}) }
+        : undefined;
+    return {
+      ...(prev || {}),
+      ...incoming,
+      ...(mergedVars ? { styles: { ...(prev?.styles || {}), ...(incoming.styles || {}), variables: mergedVars } } : {})
+    };
+  };
+
+  const syncTheme = (incomingCtx) => {
+    const sdkCtx = app.getHostContext?.();
+    if (sdkCtx && typeof sdkCtx === "object") {
+      lastHostCtx = mergeHostCtx(lastHostCtx, sdkCtx);
+    }
+    if (incomingCtx && typeof incomingCtx === "object") {
+      lastHostCtx = mergeHostCtx(lastHostCtx, incomingCtx);
+    }
+    syncSettingsTheme({ ctx: lastHostCtx, doc, win, applyTheme });
+    if (incomingCtx?.styles?.variables) {
+      applyVariables(incomingCtx.styles.variables);
+    } else if (sdkCtx?.styles?.variables && !incomingCtx) {
+      applyVariables(sdkCtx.styles.variables);
+    }
+  };
+
+  const darkMedia =
+    typeof win?.matchMedia === "function" ? win.matchMedia("(prefers-color-scheme: dark)") : null;
+  if (darkMedia && typeof darkMedia.addEventListener === "function") {
+    const onSchemeChange = () => {
+      if (controller.state.disposed) return;
+      const explicitTheme = lastHostCtx?.theme === "dark" || lastHostCtx?.theme === "light";
+      const explicitBgVar =
+        lastHostCtx?.styles?.variables?.["--color-background-primary"] ||
+        win?.getComputedStyle?.(doc?.documentElement)?.getPropertyValue?.("--color-background-primary") ||
+        "";
+      if (!explicitTheme && parseColorLuminance(explicitBgVar) === null) {
+        syncSettingsTheme({ ctx: lastHostCtx, doc, win, applyTheme });
+      }
+    };
+    darkMedia.addEventListener("change", onSchemeChange);
+    controller.addCleanup?.(() => darkMedia.removeEventListener?.("change", onSchemeChange));
+  }
+
   app.ontoolinput = (input) => controller.handleToolInput(input);
   app.ontoolresult = (result) => void controller.handleToolResult(result);
-  app.onhostcontextchanged = (ctx) => {
-    if (ctx?.theme) applyTheme(ctx.theme);
-    if (ctx?.styles?.variables) applyVariables(ctx.styles.variables);
-  };
+  app.onhostcontextchanged = (ctx) => syncTheme(ctx);
 
   await app.connect();
   const ctx = app.getHostContext?.();
-  if (ctx?.theme) applyTheme(ctx.theme);
-  if (ctx?.styles?.variables) applyVariables(ctx.styles.variables);
+  if (ctx?.theme || ctx?.styles?.variables || (doc && win)) {
+    syncTheme(ctx);
+  }
   await controller.loadSettings();
 }

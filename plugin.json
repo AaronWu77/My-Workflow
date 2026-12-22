@@ -1,9 +1,9 @@
 {
   "name": "my-workflow",
   "displayName": "My Workflow",
-  "version": "2.5.1",
+  "version": "3.0.0",
   "logo": "assets/logo.svg",
-  "description": "All-in-one Gemini × Codex workflow & multi-model runtime plugin: enforces the 6-step workflow (clarify requirements, up to 5-round converge_5 plan review, native /swarm coding, up to 5-round code review with Gemini fixes, anti-defensive coding, plain-language reporting), dual-engine ChatGPT OAuth / OpenAI Responses / DeepSeek & OpenAI-compatible HTTP Chat execution, standalone /codex-* skills & codex-rescue agent, a 3-tab Left Sidebar Control Center (orchestration, providers, quota & usage), and a conversation-bound Sidecar Right Side Pane live workflow panel (v2.5.1).",
+  "description": "All-in-one Gemini × Codex workflow & multi-model runtime plugin: enforces the 6-step workflow (clarify requirements, up to 5-round converge_5 plan review, native /swarm coding, up to 5-round code review with Gemini fixes, anti-defensive coding, plain-language reporting), dual-engine ChatGPT OAuth / OpenAI Responses / DeepSeek & OpenAI-compatible HTTP Chat execution, standalone /codex-* skills & codex-rescue agent, an Oh My Tab-inspired Dark/Light Left Sidebar Control Center (orchestration, providers, quota & storage recycle manager, appearance switcher, and safe transactional GitHub Release updater), and a conversation-bound Sidecar Right Side Pane live workflow panel with dot-matrix stage banner and synced appearance (v3.0.0, 14 MCP tools).",
   "suggestedPrompts": [
     "打开 My Workflow 总控中心配置 DeepSeek 或多模型线路并查看 5h/7d 额度",
     "打开当前会话绑定的 My Workflow 右侧边栏面板查看工作流进度和子代理状态",

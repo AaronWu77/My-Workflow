@@ -2836,7 +2836,8 @@ function readSnapshotFromScope(brainRoot, jobsRoot, scope, workflowSettings) {
         sections: [],
         content: ""
       },
-      reviews: []
+      reviews: [],
+      appearance: { ...workflowSettings.appearance }
     };
   }
 
@@ -2947,7 +2948,8 @@ function readSnapshotFromScope(brainRoot, jobsRoot, scope, workflowSettings) {
     agents,
     swarm,
     plan,
-    reviews
+    reviews,
+    appearance: { ...workflowSettings.appearance }
   };
 }
 
@@ -3013,7 +3015,8 @@ function readArchivedConversationSnapshot(
     agents: [],
     swarm: null,
     plan,
-    reviews
+    reviews,
+    appearance: { ...workflowSettings.appearance }
   };
 }
 
@@ -3105,6 +3108,7 @@ export function buildConversationWorkflowSnapshot({
       }
 
       if (!prePresence.hasWorkflow) {
+        const workflowSettings = readWorkflowSettings(resolvedCtx);
         const postPresence = inspectConversationWorkflowPresence(resolvedBrainRoot, conversationId);
         const postEtag = computeConversationFingerprint(
           resolvedBrainRoot,
@@ -3115,7 +3119,13 @@ export function buildConversationWorkflowSnapshot({
           { archiveId: null, versionTag }
         );
         if (preEtag === postEtag) {
-          return { conversationId, hasWorkflow: false, reason: "no_workflow", etag: postEtag };
+          return {
+            conversationId,
+            hasWorkflow: false,
+            reason: "no_workflow",
+            etag: postEtag,
+            appearance: { ...workflowSettings.appearance }
+          };
         }
         continue;
       }

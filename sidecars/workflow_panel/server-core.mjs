@@ -9,7 +9,7 @@ import {
   terminatePidTreeAndWait
 } from "../../scripts/lib/codex.mjs";
 import { cancelJobById } from "../../scripts/lib/jobs.mjs";
-import { resolveRuntimeContext } from "../../scripts/lib/settings.mjs";
+import { readWorkflowSettings, resolveRuntimeContext } from "../../scripts/lib/settings.mjs";
 import {
   buildAgentDetail,
   buildConversationWorkflowSnapshot,
@@ -24,7 +24,7 @@ import {
   completeCancelAudit
 } from "../../scripts/lib/workflow-state.mjs";
 
-export const PANEL_VERSION = "2.5.1";
+export const PANEL_VERSION = "3.0.0";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_HTML_PATH = path.join(__dirname, "dist", "panel.html");
@@ -131,12 +131,14 @@ export function createSidecarHandlers({
       rawConv === null ||
       (typeof rawConv === "string" && rawConv.trim() === "")
     ) {
+      const workflowSettings = readWorkflowSettings(resolvedCtx);
       return {
         status: 200,
         body: {
           conversationId: null,
           hasWorkflow: false,
           reason: "no_conversation",
+          appearance: { ...workflowSettings.appearance },
           serverVersion: PANEL_VERSION
         },
         headers: baseHeaders()

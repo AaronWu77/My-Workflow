@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 export const ALLOWLIST_ROOTS = Object.freeze([
@@ -41,8 +41,10 @@ const SYNC_LOCK_TIMEOUT_MS = 10000;
 const STAGED_TEST_TIMEOUT_MS = 120000;
 const NPM_INSTALL_TIMEOUT_MS = 120000;
 const MCP_HANDSHAKE_TIMEOUT_MS = 15000;
-export const EXPECTED_MCP_TOOL_COUNT = 12;
+export const EXPECTED_MCP_TOOL_COUNT = 14;
 export const TX_DIR_NAME = ".my-workflow-tx";
+const ACTIVE_JOB_STATUSES = new Set(["queued", "starting", "running", "cancelling"]);
+const JOB_ENTRY_ID_RE = /^[a-zA-Z0-9_-]+$/;
 
 export function resolvePluginTxPaths(configDir) {
   const pluginsDir = path.join(configDir, "plugins");
@@ -224,7 +226,34 @@ function restoreSingleExternalFile(targetPath, backupPath, existed) {
   }
 }
 
-function snapshotExternalState(extBackupDir, { workflowSettingsPath, storeDir }) {
+export function hashFileState(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { existed: false, sha256: null };
+  }
+  const st = fs.lstatSync(filePath);
+  if (!st.isFile()) {
+    return { existed: true, sha256: null };
+  }
+  const sha256 = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+  return { existed: true, sha256 };
+}
+
+export function hashExternalState({ workflowSettingsPath, storeDir }) {
+  return {
+    workflowSettings: hashFileState(workflowSettingsPath),
+    providers: hashFileState(path.join(storeDir, "providers.json")),
+    runtimeSettings: hashFileState(path.join(storeDir, "settings.json"))
+  };
+}
+
+function hashMatches(actual, expected) {
+  if (!isPlainObject(expected) || typeof expected.existed !== "boolean") return false;
+  if (actual.existed !== expected.existed) return false;
+  if (!actual.existed) return true;
+  return typeof expected.sha256 === "string" && actual.sha256 === expected.sha256;
+}
+
+export function snapshotExternalState(extBackupDir, { workflowSettingsPath, storeDir }) {
   fs.rmSync(extBackupDir, { recursive: true, force: true });
   fs.mkdirSync(extBackupDir, { recursive: true, mode: 0o700 });
 
@@ -472,7 +501,361 @@ export function rollbackNpmSwapTransaction({ txPath, tx }) {
   fs.rmSync(tx.stagingModulesDir, { recursive: true, force: true });
 }
 
-export function recoverInterruptedTransaction({
+function defaultGitRunner(args, cwd) {
+  return spawnSync("git", args, { cwd, encoding: "utf8", windowsHide: true });
+}
+
+function resolveJobsModulePath(repoDir) {
+  const siblingPath = fileURLToPath(new URL("./jobs.mjs", import.meta.url));
+  if (fs.existsSync(siblingPath)) return siblingPath;
+  if (repoDir) {
+    const repoJobsPath = path.join(repoDir, "scripts", "lib", "jobs.mjs");
+    if (fs.existsSync(repoJobsPath)) return repoJobsPath;
+  }
+  throw new Error("Unable to locate scripts/lib/jobs.mjs for active-job guard.");
+}
+
+export async function assertNoActiveJobsUnderAdmissionLock({
+  storeDir,
+  repoDir = null,
+  jobsModuleUrl = null,
+  jobsRoot = null,
+  aliveOpts = {},
+  timeoutMs = 5000
+} = {}) {
+  if (!storeDir) throw new Error("assertNoActiveJobsUnderAdmissionLock requires storeDir.");
+  const resolvedStoreDir = path.resolve(storeDir);
+  const root = jobsRoot ? path.resolve(jobsRoot) : path.join(resolvedStoreDir, "jobs");
+  let entries;
+  try {
+    entries = fs.readdirSync(root);
+  } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return { activeJobIds: [] };
+    throw err;
+  }
+  const targetUrl =
+    jobsModuleUrl ||
+    `${pathToFileURL(resolveJobsModulePath(repoDir)).href}?t=${process.hrtime.bigint()}`;
+  const jobsMod = await import(targetUrl);
+  const ctx = { storeDir: resolvedStoreDir };
+  const activeJobIds = [];
+  for (const id of entries.sort()) {
+    if (!jobsMod.JOB_ID_RE.test(id)) continue;
+    let st;
+    try {
+      st = fs.lstatSync(path.join(root, id));
+    } catch (err) {
+      if (err?.code === "ENOENT") continue;
+      throw err;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) continue;
+    const meta = jobsMod.readMetaUncached(id, ctx, root);
+    if (!meta || !jobsMod.isActiveStatus(meta.status)) continue;
+    const reconciled = jobsMod.withJobLockSync(
+      id,
+      ctx,
+      (p) => jobsMod.reconcileLocked(meta, p, ctx, { ...aliveOpts, jobsRoot: root }),
+      { timeoutMs, jobsRoot: root }
+    );
+    if (reconciled && jobsMod.isActiveStatus(reconciled.status)) {
+      activeJobIds.push(id);
+    }
+  }
+  if (activeJobIds.length > 0) {
+    const err = new Error(
+      `ACTIVE_JOBS_RUNNING: Cannot perform update/recovery while job(s) are active: ${activeJobIds.join(", ")}.`
+    );
+    err.code = "ACTIVE_JOBS_RUNNING";
+    err.activeJobIds = activeJobIds;
+    throw err;
+  }
+  return { activeJobIds: [] };
+}
+
+export function validateGitUpdateJournal(tx) {
+  if (!isPlainObject(tx)) {
+    throw new Error("Invalid git_update transaction journal: expected plain object.");
+  }
+  const reqString = (key) => {
+    if (typeof tx[key] !== "string" || !tx[key].trim()) {
+      throw new Error(`Invalid git_update transaction journal: missing or invalid "${key}".`);
+    }
+  };
+  reqString("txId");
+  reqString("liveModulesDir");
+  reqString("stagingModulesDir");
+  reqString("backupModulesDir");
+  reqString("extBackupDir");
+  if (tx.phase === "committed") return;
+  if (tx.phase !== "merging" && tx.phase !== "npm_swapping" && tx.phase !== "verifying") {
+    throw new Error(`Unknown interrupted git_update transaction phase "${tx.phase}".`);
+  }
+  reqString("repoDir");
+  reqString("prevSha");
+  reqString("targetSha");
+  reqString("targetVersion");
+  reqString("storeDir");
+  reqString("workflowSettingsPath");
+  for (const key of ["hadLiveModules", "externalMutated", "configMutated"]) {
+    if (typeof tx[key] !== "boolean") {
+      throw new Error(`Invalid git_update transaction journal: "${key}" must be boolean.`);
+    }
+  }
+  if (!isPlainObject(tx.preHashes)) {
+    throw new Error('Invalid git_update transaction journal: "preHashes" must be a plain object.');
+  }
+}
+
+function copyConflictFile(srcPath, dstPath) {
+  if (!srcPath || !fs.existsSync(srcPath)) return false;
+  const st = fs.lstatSync(srcPath);
+  if (st.isSymbolicLink() || !st.isFile()) return false;
+  fs.mkdirSync(path.dirname(dstPath), { recursive: true, mode: 0o700 });
+  fs.copyFileSync(srcPath, dstPath);
+  if (process.platform !== "win32") fs.chmodSync(dstPath, 0o600);
+  return true;
+}
+
+function parsePorcelainZ(rawStdout) {
+  const entries = [];
+  if (typeof rawStdout !== "string" || rawStdout.length === 0) return entries;
+  const tokens = rawStdout.split("\0");
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token || token.length < 4) continue;
+    const xy = token.slice(0, 2);
+    const relPath = token.slice(3);
+    let origPath = null;
+    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+      origPath = tokens[i + 1] ?? null;
+      i += 1;
+    }
+    entries.push({ xy, relPath, origPath });
+  }
+  return entries;
+}
+
+export function rollbackGitUpdateTransaction({
+  txPath,
+  tx,
+  configDir = null,
+  txDir = null,
+  gitRunner = null
+}) {
+  validateGitUpdateJournal(tx);
+  const runGit = gitRunner || defaultGitRunner;
+  const resolvedTxDir = txDir || (configDir ? path.join(configDir, TX_DIR_NAME) : path.dirname(txPath));
+
+  // 1. Conflict-safe Git check (BEFORE any mutation).
+  let gitConflict = null;
+  let currentHead = null;
+  const headRes = runGit(["rev-parse", "HEAD"], tx.repoDir);
+  const statusRes = runGit(["status", "--porcelain=v1", "-z", "-uall"], tx.repoDir);
+  if (headRes.error || headRes.status !== 0 || statusRes.error || statusRes.status !== 0) {
+    gitConflict = {
+      reason: "Unable to inspect git HEAD/status for safe rollback.",
+      headStatus: headRes.status ?? null,
+      headError: headRes.stderr?.trim() || headRes.error?.message || null,
+      porcelainStatus: statusRes.status ?? null,
+      porcelainError: statusRes.stderr?.trim() || statusRes.error?.message || null
+    };
+  } else {
+    currentHead = String(headRes.stdout || "").trim();
+    const rawPorcelainZ = String(statusRes.stdout || "");
+    const porcelainEntries = parsePorcelainZ(rawPorcelainZ);
+    if (rawPorcelainZ.length > 0 || (currentHead !== tx.prevSha && currentHead !== tx.targetSha)) {
+      const porcelain = porcelainEntries
+        .map((e) => (e.origPath ? `${e.xy} ${e.origPath} -> ${e.relPath}` : `${e.xy} ${e.relPath}`))
+        .join("\n");
+      gitConflict = {
+        reason:
+          rawPorcelainZ.length > 0
+            ? "Worktree has uncommitted tracked or untracked changes."
+            : `Git HEAD (${currentHead}) matches neither prevSha (${tx.prevSha}) nor targetSha (${tx.targetSha}).`,
+        currentHead,
+        prevSha: tx.prevSha,
+        targetSha: tx.targetSha,
+        porcelain,
+        porcelainEntries
+      };
+    }
+  }
+
+  // 2. Conflict-safe external-state & provider.tx.json check (ONLY when tx.externalMutated === true).
+  const conflicts = [];
+  const filesToRestore = [];
+  let ownedProviderTxToRemove = false;
+  const providerTxPath = path.join(tx.storeDir, "provider.tx.json");
+
+  if (tx.externalMutated === true) {
+    if (fs.existsSync(providerTxPath)) {
+      let parsedTx = null;
+      try {
+        parsedTx = JSON.parse(fs.readFileSync(providerTxPath, "utf8"));
+      } catch {
+        parsedTx = null;
+      }
+      if (isPlainObject(parsedTx) && parsedTx.ownerTxId === tx.txId) {
+        ownedProviderTxToRemove = true;
+      } else {
+        conflicts.push({
+          kind: "provider_tx",
+          name: "provider.tx.json",
+          path: providerTxPath,
+          backupPath: null,
+          reason: "provider.tx.json has missing or different ownerTxId."
+        });
+      }
+    }
+
+    const externalSpecs = [
+      ["workflowSettings", "workflow-settings.json", tx.workflowSettingsPath],
+      ["providers", "providers.json", path.join(tx.storeDir, "providers.json")],
+      ["runtimeSettings", "runtime-settings.json", path.join(tx.storeDir, "settings.json")]
+    ];
+    for (const [key, backupName, targetPath] of externalSpecs) {
+      const actual = hashFileState(targetPath);
+      const pre = tx.preHashes?.[key];
+      const post = tx.expectedPostHashes?.[key];
+      if (hashMatches(actual, pre)) {
+        continue;
+      }
+      if (post && hashMatches(actual, post)) {
+        const backupPath = path.join(tx.extBackupDir, backupName);
+        if (pre.existed && !fs.existsSync(backupPath)) {
+          conflicts.push({
+            kind: key,
+            name: backupName,
+            path: targetPath,
+            backupPath,
+            reason: "Missing pre-update backup file required for restore."
+          });
+        } else {
+          filesToRestore.push({ targetPath, backupPath, existed: pre.existed });
+        }
+      } else {
+        conflicts.push({
+          kind: key,
+          name: backupName,
+          path: targetPath,
+          backupPath: pre?.existed ? path.join(tx.extBackupDir, backupName) : null,
+          reason: "Current file matches neither preHashes nor expectedPostHashes."
+        });
+      }
+    }
+  }
+
+  // 3. Preserve both copies on ANY conflict without overwriting user data.
+  if (gitConflict || conflicts.length > 0) {
+    const conflictDir = path.join(resolvedTxDir, "recovery-conflicts", tx.txId);
+    fs.mkdirSync(conflictDir, { recursive: true, mode: 0o700 });
+    const isPathOutsideBase = (rel) => rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+    const preservedLiveGit = [];
+    if (gitConflict && Array.isArray(gitConflict.porcelainEntries) && gitConflict.porcelainEntries.length > 0) {
+      const realRepoDir = fs.existsSync(tx.repoDir) ? fs.realpathSync(tx.repoDir) : tx.repoDir;
+      for (const entry of gitConflict.porcelainEntries) {
+        const rel = entry?.relPath;
+        if (typeof rel !== "string" || !rel || rel.includes("\0") || path.isAbsolute(rel)) continue;
+        const abs = path.resolve(tx.repoDir, rel);
+        const relCheck = path.relative(realRepoDir, abs);
+        if (!relCheck || isPathOutsideBase(relCheck)) continue;
+        const parentDir = path.dirname(abs);
+        if (!fs.existsSync(parentDir)) continue;
+        const realParent = fs.realpathSync(parentDir);
+        const parentRelCheck = path.relative(realRepoDir, realParent);
+        if (isPathOutsideBase(parentRelCheck)) continue;
+        const safeRel = relCheck.split(path.sep).join("/");
+        if (copyConflictFile(abs, path.join(conflictDir, "live-git", safeRel))) {
+          preservedLiveGit.push(safeRel);
+        }
+      }
+    }
+    const externalPreserveSpecs = [
+      ["workflow-settings.json", tx.workflowSettingsPath],
+      ["providers.json", path.join(tx.storeDir, "providers.json")],
+      ["runtime-settings.json", path.join(tx.storeDir, "settings.json")]
+    ];
+    for (const [backupName, livePath] of externalPreserveSpecs) {
+      copyConflictFile(livePath, path.join(conflictDir, "live", backupName));
+      copyConflictFile(path.join(tx.extBackupDir, backupName), path.join(conflictDir, "backup", backupName));
+    }
+    for (const item of conflicts) {
+      copyConflictFile(item.path, path.join(conflictDir, "live", item.name));
+      if (item.backupPath) {
+        copyConflictFile(item.backupPath, path.join(conflictDir, "backup", item.name));
+      }
+    }
+    writeFileAtomic(
+      path.join(conflictDir, "conflict.json"),
+      JSON.stringify(
+        {
+          txId: tx.txId,
+          repoDir: tx.repoDir,
+          gitConflict,
+          preservedLiveGit,
+          conflicts
+        },
+        null,
+        2
+      ) + "\n",
+      0o600
+    );
+    const details = [
+      gitConflict ? `git: ${gitConflict.reason}` : null,
+      ...conflicts.map((c) => `${c.kind} (${c.path}): ${c.reason}`)
+    ]
+      .filter(Boolean)
+      .join("; ");
+    const err = new Error(
+      `GIT_RECOVERY_CONFLICT: Preserved conflicting live/backup copies in ${conflictDir}. ${details}`
+    );
+    err.code = "GIT_RECOVERY_CONFLICT";
+    err.conflictDir = conflictDir;
+    err.conflicts = conflicts;
+    err.gitConflict = gitConflict;
+    throw err;
+  }
+
+  // 4. All conflict checks passed — safe to restore. Never touch config.json when !tx.configMutated.
+  if (tx.externalMutated === true) {
+    if (ownedProviderTxToRemove) {
+      fs.rmSync(providerTxPath, { force: true });
+    }
+    for (const item of filesToRestore) {
+      restoreSingleExternalFile(item.targetPath, item.backupPath, item.existed);
+    }
+  }
+
+  if (tx.phase !== "merging") {
+    if (tx.hadLiveModules) {
+      if (fs.existsSync(tx.backupModulesDir)) {
+        fs.rmSync(tx.liveModulesDir, { recursive: true, force: true });
+        fs.renameSync(tx.backupModulesDir, tx.liveModulesDir);
+      }
+    } else {
+      fs.rmSync(tx.liveModulesDir, { recursive: true, force: true });
+    }
+  }
+
+  if (currentHead === tx.targetSha && currentHead !== tx.prevSha) {
+    const resetRes = runGit(["reset", "--hard", tx.prevSha], tx.repoDir);
+    if (resetRes.error || resetRes.status !== 0) {
+      throw new Error(
+        `Git rollback reset failed (exit ${resetRes.status}): ${(resetRes.stderr || resetRes.error?.message || "").trim()}`
+      );
+    }
+  }
+
+  fs.rmSync(txPath, { force: true });
+  fs.rmSync(tx.backupModulesDir, { recursive: true, force: true });
+  fs.rmSync(tx.stagingModulesDir, { recursive: true, force: true });
+  fs.rmSync(tx.extBackupDir, { recursive: true, force: true });
+  if (tx.isolatedModDir) {
+    fs.rmSync(tx.isolatedModDir, { recursive: true, force: true });
+  }
+}
+
+export async function recoverInterruptedTransaction({
   configDir = null,
   txDir = null,
   pluginsDir = null,
@@ -482,15 +865,59 @@ export function recoverInterruptedTransaction({
   extBackupDir = null,
   txPath,
   stagingPrefix = ".my-workflow.staging",
-  txTmpRe = TX_TMP_RE
+  txTmpRe = TX_TMP_RE,
+  storeDir = null,
+  aliveOpts = {},
+  gitRunner = null
 }) {
   const resolvedTxDir = txDir || pluginsDir;
   const isMainPluginTx = stagingPrefix === ".my-workflow.staging";
+
+  // Handle git_update journal BEFORE wiping staging/tmp dirs so ACTIVE_JOBS_RUNNING and GIT_RECOVERY_CONFLICT leave disk untouched.
+  if (fs.existsSync(txPath)) {
+    const tx = JSON.parse(fs.readFileSync(txPath, "utf8"));
+    const kind = tx.kind || "plugin_swap";
+    if (kind === "git_update") {
+      validateGitUpdateJournal(tx);
+      if (tx.phase === "committed") {
+        fs.rmSync(tx.backupModulesDir, { recursive: true, force: true });
+        fs.rmSync(tx.stagingModulesDir, { recursive: true, force: true });
+        fs.rmSync(tx.extBackupDir, { recursive: true, force: true });
+        if (tx.isolatedModDir) {
+          fs.rmSync(tx.isolatedModDir, { recursive: true, force: true });
+        }
+        fs.rmSync(txPath, { force: true });
+      } else {
+        const guardStoreDir = tx.storeDir || storeDir;
+        await assertNoActiveJobsUnderAdmissionLock({
+          storeDir: guardStoreDir,
+          repoDir: tx.repoDir,
+          aliveOpts
+        });
+        rollbackGitUpdateTransaction({ txPath, tx, configDir, txDir: resolvedTxDir, gitRunner });
+      }
+      if (resolvedTxDir && fs.existsSync(resolvedTxDir)) {
+        for (const name of fs.readdirSync(resolvedTxDir)) {
+          if (
+            name.startsWith(stagingPrefix) ||
+            (isMainPluginTx &&
+              (name === ".my-workflow.npm-staging" || name.startsWith("git-mod-") || name.startsWith("staged-mod-"))) ||
+            txTmpRe.test(name)
+          ) {
+            fs.rmSync(path.join(resolvedTxDir, name), { recursive: true, force: true });
+          }
+        }
+      }
+      return;
+    }
+  }
+
   if (resolvedTxDir && fs.existsSync(resolvedTxDir)) {
     for (const name of fs.readdirSync(resolvedTxDir)) {
       if (
         name.startsWith(stagingPrefix) ||
-        (isMainPluginTx && name === ".my-workflow.npm-staging") ||
+        (isMainPluginTx &&
+          (name === ".my-workflow.npm-staging" || name.startsWith("git-mod-") || name.startsWith("staged-mod-"))) ||
         txTmpRe.test(name)
       ) {
         fs.rmSync(path.join(resolvedTxDir, name), { recursive: true, force: true });
@@ -1079,25 +1506,37 @@ async function validateStagedSettingsIsolated(stagingDir) {
   stagedSettingsMod.normalizeWorkflowSettings(raw);
 }
 
-async function loadStagedModules(stagingDir) {
-  const tag = `?t=${process.hrtime.bigint()}`;
-  const stagedRuntimePath = path.join(stagingDir, "scripts", "lib", "runtime-settings.mjs");
-  const stagedProvidersPath = path.join(stagingDir, "scripts", "lib", "providers.mjs");
-  const stagedSettingsPath = path.join(stagingDir, "scripts", "lib", "settings.mjs");
+async function loadStagedModules(stagingDir, isolatedModDir = null) {
+  let loadRoot = stagingDir;
+  if (isolatedModDir) {
+    const srcLib = path.join(stagingDir, "scripts", "lib");
+    const dstLib = path.join(isolatedModDir, "scripts", "lib");
+    fs.mkdirSync(dstLib, { recursive: true, mode: 0o700 });
+    fs.cpSync(srcLib, dstLib, { recursive: true });
+    const srcPkg = path.join(stagingDir, "package.json");
+    if (fs.existsSync(srcPkg)) {
+      fs.copyFileSync(srcPkg, path.join(isolatedModDir, "package.json"));
+    }
+    loadRoot = isolatedModDir;
+  }
+  const stagedRuntimePath = path.join(loadRoot, "scripts", "lib", "runtime-settings.mjs");
+  const stagedProvidersPath = path.join(loadRoot, "scripts", "lib", "providers.mjs");
+  const stagedSettingsPath = path.join(loadRoot, "scripts", "lib", "settings.mjs");
   for (const p of [stagedRuntimePath, stagedProvidersPath, stagedSettingsPath]) {
     if (!fs.existsSync(p)) {
       throw new Error(`Incomplete staging directory: missing ${p}`);
     }
   }
+  const suffix = isolatedModDir ? "" : `?t=${process.hrtime.bigint()}`;
   const [runtimeMod, providersMod, settingsMod] = await Promise.all([
-    import(`${pathToFileURL(stagedRuntimePath).href}${tag}`),
-    import(`${pathToFileURL(stagedProvidersPath).href}${tag}`),
-    import(`${pathToFileURL(stagedSettingsPath).href}${tag}`)
+    import(`${pathToFileURL(stagedRuntimePath).href}${suffix}`),
+    import(`${pathToFileURL(stagedProvidersPath).href}${suffix}`),
+    import(`${pathToFileURL(stagedSettingsPath).href}${suffix}`)
   ]);
-  return { runtimeMod, providersMod, settingsMod };
+  return { runtimeMod, providersMod, settingsMod, loadRoot };
 }
 
-function assertRoutesValid({ settingsMod, providersMod, ctx, label }) {
+export function assertRoutesValid({ settingsMod, providersMod, ctx, label }) {
   const workflowSettings = settingsMod.readWorkflowSettings(ctx);
   const codexCatalog = settingsMod.readCodexCatalog(ctx);
   settingsMod.normalizeWorkflowSettings(workflowSettings);
@@ -1125,7 +1564,7 @@ function assertRoutesValid({ settingsMod, providersMod, ctx, label }) {
   return { coding, plan, code, providersMod };
 }
 
-export function resolveInitialExternalPaths(livePluginDir, txPath) {
+export function resolveInitialExternalPaths(livePluginDir, txPath, overrides = {}) {
   if (fs.existsSync(txPath)) {
     const tx = JSON.parse(fs.readFileSync(txPath, "utf8"));
     if (isPlainObject(tx) && typeof tx.storeDir === "string" && typeof tx.workflowSettingsPath === "string") {
@@ -1136,11 +1575,89 @@ export function resolveInitialExternalPaths(livePluginDir, txPath) {
     }
   }
   const codexHome = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
-  const storeDir = path.resolve(process.env.MY_WORKFLOW_STORE_DIR || path.join(codexHome, "antigravity-plugin"));
+  const storeDir = path.resolve(
+    overrides.storeDir || process.env.MY_WORKFLOW_STORE_DIR || path.join(codexHome, "antigravity-plugin")
+  );
   const workflowSettingsPath = path.resolve(
-    process.env.MY_WORKFLOW_SETTINGS_PATH || path.join(livePluginDir, "data", "settings.json")
+    overrides.workflowSettingsPath ||
+      process.env.MY_WORKFLOW_SETTINGS_PATH ||
+      path.join(livePluginDir, "data", "settings.json")
   );
   return { storeDir, workflowSettingsPath };
+}
+
+/** Acquire canonical transaction locks 1->2->3->4->5 directly under current PID and release 5->4->3->2->1. */
+export async function withCanonicalLocks(
+  paths,
+  fn,
+  {
+    lockModuleUrl = null,
+    storeDirOverride = null,
+    workflowSettingsPathOverride = null,
+    timeoutMs = SYNC_LOCK_TIMEOUT_MS
+  } = {}
+) {
+  const { acquireLock, releaseDirLockIfOwned } = await import(lockModuleUrl || "./file-lock.mjs");
+  fs.mkdirSync(paths.pluginsDir, { recursive: true });
+  fs.mkdirSync(paths.txDir, { recursive: true });
+  const syncLock = await acquireLock({
+    dir: paths.txDir,
+    lockName: ".my-workflow-sync.lock",
+    timeoutMs
+  });
+  let providersLock = null;
+  let dataGuardLock = null;
+  let settingsLock = null;
+  let admissionLock = null;
+  try {
+    const initialPaths = resolveInitialExternalPaths(paths.livePluginDir, paths.txPath, {
+      storeDir: storeDirOverride,
+      workflowSettingsPath: workflowSettingsPathOverride
+    });
+    fs.mkdirSync(initialPaths.storeDir, { recursive: true, mode: 0o700 });
+    providersLock = await acquireLock({
+      dir: initialPaths.storeDir,
+      lockName: "providers.lock",
+      timeoutMs
+    });
+    dataGuardLock = await acquireLock({
+      dir: paths.txDir,
+      lockName: `.${path.basename(paths.livePluginDir)}-data.lock`,
+      timeoutMs
+    });
+    const initSettingsDir = path.dirname(initialPaths.workflowSettingsPath);
+    if (fs.existsSync(initSettingsDir)) {
+      settingsLock = await acquireLock({
+        dir: initSettingsDir,
+        lockName: "settings.lock",
+        timeoutMs
+      });
+    }
+    admissionLock = await acquireLock({
+      dir: initialPaths.storeDir,
+      lockName: "update-admission.lock",
+      timeoutMs
+    });
+    return await fn(initialPaths, { settingsLockHeld: Boolean(settingsLock) });
+  } finally {
+    try {
+      if (admissionLock) releaseDirLockIfOwned(admissionLock);
+    } finally {
+      try {
+        if (settingsLock) releaseDirLockIfOwned(settingsLock);
+      } finally {
+        try {
+          if (dataGuardLock) releaseDirLockIfOwned(dataGuardLock);
+        } finally {
+          try {
+            if (providersLock) releaseDirLockIfOwned(providersLock);
+          } finally {
+            releaseDirLockIfOwned(syncLock);
+          }
+        }
+      }
+    }
+  }
 }
 
 export async function runMcpStdioHandshake({
@@ -1281,26 +1798,38 @@ export async function verifySidecarBundle(livePluginDir, expectedVersion) {
     );
   }
 
-  const mod = await import(`${pathToFileURL(serverCorePath).href}?t=${process.hrtime.bigint()}`);
-  if (typeof mod.createSidecarHandlers !== "function" || typeof mod.resolveSidecarAppDataDir !== "function") {
-    throw new Error(
-      "sidecars/workflow_panel/server-core.mjs must export createSidecarHandlers and resolveSidecarAppDataDir."
-    );
+  // Verify Sidecar server-core exports in an isolated fresh subprocess so transitive ESM imports never mix with parent process modules.
+  const verifyScript = [
+    `const mod = await import(process.env.MW_SIDECAR_CORE_URL);`,
+    `if (typeof mod.createSidecarHandlers !== "function" || typeof mod.resolveSidecarAppDataDir !== "function") {`,
+    `  throw new Error("sidecars/workflow_panel/server-core.mjs must export createSidecarHandlers and resolveSidecarAppDataDir.");`,
+    `}`,
+    `if (mod.PANEL_VERSION !== process.env.MW_SIDECAR_EXPECTED_VERSION) {`,
+    `  throw new Error(\`sidecars/workflow_panel/server-core.mjs PANEL_VERSION mismatch: expected \${process.env.MW_SIDECAR_EXPECTED_VERSION}, got \${String(mod.PANEL_VERSION)}.\`);`,
+    `}`,
+    `const handlers = mod.createSidecarHandlers({ brainRoot: process.env.MW_SIDECAR_LIVE_DIR, htmlPath: process.env.MW_SIDECAR_HTML_PATH });`,
+    `if (!handlers || typeof handlers.handleSnapshot !== "function" || typeof handlers.handleAgentDetail !== "function" || typeof handlers.handleCancelAudit !== "function") {`,
+    `  throw new Error("sidecars/workflow_panel/server-core.mjs createSidecarHandlers must return handleSnapshot, handleAgentDetail, and handleCancelAudit.");`,
+    `}`
+  ].join("\n");
+  const probeRes = spawnSync(process.execPath, ["--input-type=module", "-e", verifyScript], {
+    env: {
+      ...process.env,
+      MW_SIDECAR_CORE_URL: pathToFileURL(serverCorePath).href,
+      MW_SIDECAR_EXPECTED_VERSION: targetVersion,
+      MW_SIDECAR_LIVE_DIR: livePluginDir,
+      MW_SIDECAR_HTML_PATH: panelHtmlPath
+    },
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 15000
+  });
+  if (probeRes.error) {
+    throw probeRes.error;
   }
-  if (mod.PANEL_VERSION !== targetVersion) {
+  if (probeRes.status !== 0) {
     throw new Error(
-      `sidecars/workflow_panel/server-core.mjs PANEL_VERSION mismatch: expected ${targetVersion}, got ${String(mod.PANEL_VERSION)}.`
-    );
-  }
-  const handlers = mod.createSidecarHandlers({ brainRoot: livePluginDir, htmlPath: panelHtmlPath });
-  if (
-    !handlers ||
-    typeof handlers.handleSnapshot !== "function" ||
-    typeof handlers.handleAgentDetail !== "function" ||
-    typeof handlers.handleCancelAudit !== "function"
-  ) {
-    throw new Error(
-      "sidecars/workflow_panel/server-core.mjs createSidecarHandlers must return handleSnapshot, handleAgentDetail, and handleCancelAudit."
+      (probeRes.stderr || probeRes.stdout || `Sidecar module verification failed (exit ${probeRes.status}).`).trim()
     );
   }
 
@@ -1470,8 +1999,15 @@ export async function applySyncBundle({
   verifyMcpHandshake = true,
   verifySidecar = verifyMcpHandshake,
   expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
+  validateBeforeSwap = null,
   processCheckOpts = {},
   runNpmCi = null,
+  storeDirOverride = null,
+  workflowSettingsPathOverride = null,
+  codexHomeOverride = null,
+  brainRootOverride = null,
+  aliveOpts = {},
+  gitRunner = null,
   testFiles = [
     "tests/panel.test.mjs",
     "tests/frontend.test.mjs",
@@ -1508,11 +2044,16 @@ export async function applySyncBundle({
   let providersLock = null;
   let dataGuardLock = null;
   let settingsLock = null;
+  let admissionLock = null;
+  let isolatedStagedModDir = null;
   try {
-    const initialPaths = resolveInitialExternalPaths(livePluginDir, txPath);
+    const initialPaths = resolveInitialExternalPaths(livePluginDir, txPath, {
+      storeDir: storeDirOverride,
+      workflowSettingsPath: workflowSettingsPathOverride
+    });
     fs.mkdirSync(initialPaths.storeDir, { recursive: true, mode: 0o700 });
 
-    // Canonical global lock order BEFORE recovery: providers.lock -> dataGuardLock -> settings.lock
+    // Canonical global lock order BEFORE recovery: 2 providers.lock -> 3 dataGuardLock -> 4 settings.lock -> 5 update-admission.lock
     providersLock = await acquireLock({
       dir: initialPaths.storeDir,
       lockName: "providers.lock",
@@ -1531,18 +2072,38 @@ export async function applySyncBundle({
         timeoutMs: SYNC_LOCK_TIMEOUT_MS
       });
     }
+    admissionLock = await acquireLock({
+      dir: initialPaths.storeDir,
+      lockName: "update-admission.lock",
+      timeoutMs: SYNC_LOCK_TIMEOUT_MS
+    });
 
-    recoverInterruptedTransaction({
+    await recoverInterruptedTransaction({
       configDir,
       txDir,
       configPath,
       livePluginDir,
       backupDir,
       extBackupDir,
-      txPath
+      txPath,
+      storeDir: initialPaths.storeDir,
+      aliveOpts,
+      gitRunner
     });
 
     const decodedBundle = decodeAndStageBundle(effectivePayloadGzBase64, stagingDir);
+    if (typeof validateBeforeSwap === "function") {
+      await validateBeforeSwap({
+        livePluginDir,
+        stagingDir,
+        decodedBundle,
+        storeDir: initialPaths.storeDir,
+        ctx: {
+          storeDir: initialPaths.storeDir,
+          workflowSettingsPath: initialPaths.workflowSettingsPath
+        }
+      });
+    }
     const depsProvision = provisionStagedNodeModules({
       pluginsDir,
       livePluginDir,
@@ -1561,12 +2122,30 @@ export async function applySyncBundle({
       runStagedTests(stagingDir, testFiles);
     }
 
-    const { runtimeMod, providersMod, settingsMod } = await loadStagedModules(stagingDir);
+    isolatedStagedModDir = path.join(txDir, `staged-mod-${crypto.randomUUID()}`);
+    const { runtimeMod, providersMod, settingsMod, loadRoot } = await loadStagedModules(
+      stagingDir,
+      isolatedStagedModDir
+    );
+    let effectiveExpectedToolCount = expectedToolCount;
+    if (expectedToolCount === "from_staged") {
+      const stagedSyncCorePath = path.join(loadRoot, "scripts", "lib", "remote-sync-core.mjs");
+      if (!fs.existsSync(stagedSyncCorePath)) {
+        throw new Error(`Incomplete staging directory: missing ${stagedSyncCorePath}`);
+      }
+      const stagedSyncCoreMod = await import(pathToFileURL(stagedSyncCorePath).href);
+      if (!Number.isInteger(stagedSyncCoreMod.EXPECTED_MCP_TOOL_COUNT)) {
+        throw new Error("Staged remote-sync-core.mjs is missing integer EXPECTED_MCP_TOOL_COUNT.");
+      }
+      effectiveExpectedToolCount = stagedSyncCoreMod.EXPECTED_MCP_TOOL_COUNT;
+    }
     const effectiveDefaultSettings = defaultSettings || settingsMod.DEFAULT_WORKFLOW_SETTINGS;
-    const defaultWfOverride = process.env.MY_WORKFLOW_SETTINGS_PATH
-      ? {}
-      : { workflowSettingsPath: path.join(livePluginDir, "data", "settings.json") };
-    const stagedCtx = runtimeMod.resolveRuntimeContext(defaultWfOverride);
+    const stagedCtx = runtimeMod.resolveRuntimeContext({
+      ...(codexHomeOverride ? { codexHome: codexHomeOverride } : {}),
+      ...(brainRootOverride ? { brainRoot: brainRootOverride } : {}),
+      storeDir: initialPaths.storeDir,
+      workflowSettingsPath: initialPaths.workflowSettingsPath
+    });
 
     if (
       stagedCtx.storeDir !== initialPaths.storeDir ||
@@ -1602,8 +2181,15 @@ export async function applySyncBundle({
       settingsLockHeld: Boolean(settingsLock)
     });
 
-    // Validate staged data/settings.json strictly in isolation BEFORE swapping.
-    await validateStagedSettingsIsolated(stagingDir);
+    // Validate staged data/settings.json strictly against the isolated target settings module BEFORE swapping.
+    const stagedSettingsFile = path.join(stagingDir, "data", "settings.json");
+    if (!fs.existsSync(stagedSettingsFile)) {
+      throw new Error(`Missing staged workflow settings at ${stagedSettingsFile}.`);
+    }
+    if (typeof settingsMod.normalizeWorkflowSettings !== "function") {
+      throw new Error("Staged settings.mjs is missing normalizeWorkflowSettings.");
+    }
+    settingsMod.normalizeWorkflowSettings(JSON.parse(fs.readFileSync(stagedSettingsFile, "utf8")));
 
     // Snapshot external state (excluding credentials.json) with explicit existed* flags BEFORE swap.
     const existedFlags = snapshotExternalState(extBackupDir, {
@@ -1696,7 +2282,7 @@ export async function applySyncBundle({
             MY_WORKFLOW_SETTINGS_PATH: stagedCtx.workflowSettingsPath
           },
           expectedVersion: decodedBundle.version,
-          expectedToolCount
+          expectedToolCount: effectiveExpectedToolCount
         });
       }
 
@@ -1789,18 +2375,25 @@ export async function applySyncBundle({
     };
   } finally {
     try {
-      if (settingsLock) releaseDirLockIfOwned(settingsLock);
+      if (admissionLock) releaseDirLockIfOwned(admissionLock);
     } finally {
       try {
-        if (dataGuardLock) releaseDirLockIfOwned(dataGuardLock);
+        if (settingsLock) releaseDirLockIfOwned(settingsLock);
       } finally {
         try {
-          if (providersLock) releaseDirLockIfOwned(providersLock);
+          if (dataGuardLock) releaseDirLockIfOwned(dataGuardLock);
         } finally {
           try {
-            fs.rmSync(stagingDir, { recursive: true, force: true });
+            if (providersLock) releaseDirLockIfOwned(providersLock);
           } finally {
-            releaseDirLockIfOwned(syncLock);
+            try {
+              fs.rmSync(stagingDir, { recursive: true, force: true });
+              if (isolatedStagedModDir) {
+                fs.rmSync(isolatedStagedModDir, { recursive: true, force: true });
+              }
+            } finally {
+              releaseDirLockIfOwned(syncLock);
+            }
           }
         }
       }
@@ -1874,7 +2467,7 @@ export async function applyLocalActivation({
   let dataGuardLock = null;
   let settingsLock = null;
   try {
-    recoverInterruptedTransaction({
+    await recoverInterruptedTransaction({
       txDir: resolvedTxRoot,
       livePluginDir: resolvedLive,
       backupDir,

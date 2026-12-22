@@ -3,7 +3,7 @@
 **English** | [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v2.5.1-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v2.5.1)
+[![Release](https://img.shields.io/badge/release-v3.0.0-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v3.0.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981.svg)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-0284c7.svg)](https://nodejs.org/)
 
@@ -61,8 +61,8 @@ Starting in `v2.5.0`, multi-round Plan and Code reviews keep identical reasoning
 
 ### Built-In UI Panels
 
-- **Left Control Center (`my_workflow_settings`)**: 3 tabs featuring a 368px Popover model picker with dual-skin 28px optical effort sliders (`Starfield` and `Claude` dither skins with smooth catch-up motion and `prefers-reduced-motion` support), offline MIT brand SVG icons ([THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)), clickable provider default-effort pills, provider/model management, and quota/token usage (`5h`/`7d` windows & recent requests).
-- **Right Sidecar Live Panel (`sidecars/workflow_panel/`)**: Native conversation-bound Antigravity Sidecar (`window.sidecar.conversationId` + `/preload.js` luminance theme sync) with multi-run Swarm isolation, same-conversation read-only archive replay (`历史只读` badge + `"返回当前轮次"`), HTTP `304 Not Modified` polling, `X-My-Workflow-Version` upgrade self-detection banner (`立即刷新界面`), and live Codex audit progress with a local 1s timer and `auditRunId`-bound 2-step inline cancel (`POST /api/cancel-audit`, never burns rounds).
+- **Left Control Center (`my_workflow_settings`)**: Oh My Tab-inspired minimalist Dark/Light UI (100% original MIT code, zero `.innerHTML`) with 4 palettes (`slate`, `neutral`, `sand`, `mauve`), 2 surfaces (`matte` / `liquid-glass`), optional topographic contour backdrop (`topo-contour`), dot-matrix `MY WORKFLOW` LED header, vendor pixel-mosaic dissolve tails, 368px Popover model picker with dual-skin 28px optical effort sliders (`Starfield` and `Claude` dither skins with smooth catch-up motion and `prefers-reduced-motion` support), offline MIT brand SVG icons ([THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)), clickable provider default-effort pills, quota/token usage (`5h`/`7d` windows & recent requests), **Storage Recycle Manager (`存储回收站`)**, and **GitHub Release Safe Transactional Updater**.
+- **Right Sidecar Live Panel (`sidecars/workflow_panel/`)**: Native conversation-bound Antigravity Sidecar (`window.sidecar.conversationId` + `/preload.js` luminance theme sync) synced to the exact same Oh My Tab Dark/Light palette/surface/backdrop appearance settings via `/api/snapshot`, with a live dot-matrix stage banner (`STEP 1/6`..`STEP 6/6`, `DONE`, `IDLE`, `ARCHIVE`), multi-run Swarm isolation, same-conversation read-only archive replay (`历史只读` badge + `"返回当前轮次"`), HTTP `304 Not Modified` polling, `X-My-Workflow-Version` upgrade self-detection banner (`立即刷新界面`), and live Codex audit progress with pixel-mosaic dissolve tail, local 1s timer, and `auditRunId`-bound 2-step inline cancel (`POST /api/cancel-audit`, never burns rounds).
 
 Both compiled UI bundles (`sidecars/workflow_panel/dist/panel.html`, `mcp/dist/settings.html`) are committed so the plugin runs immediately after install.
 
@@ -87,6 +87,10 @@ node scripts/install.mjs status                      # Read-only health check
 node scripts/install.mjs --config-dir /custom/path   # Override ~/.gemini/config
 node scripts/install.mjs --skip-npm                  # Skip npm ci (keeps plugin disabled if deps are missing)
 node scripts/install.mjs --dry-run --json            # Preview install plan as JSON
+node scripts/install.mjs update --check --json       # Check latest GitHub Release & local eligibility
+node scripts/install.mjs update --config-dir /path   # Safe transactional update (tarball or Git ff-only)
+node scripts/install.mjs storage --json              # Read-only disk usage scan (jobs, archives, caches)
+node scripts/install.mjs storage --clean --clear-caches --dry-run --json
 node scripts/install.mjs uninstall                   # Disable plugin in config.json (recovers pending tx first)
 node scripts/install.mjs uninstall --purge           # Disable plugin and remove installed plugin files
 ```
@@ -116,11 +120,11 @@ npm test
 npm run check:privacy
 ```
 
-## Upgrading from v1.x to v2.5.0
+## Upgrading from v1.x / v2.x to v3.0.0
 
-> **Important**: Before upgrading locally or remotely, **stop/quiesce any running v1.x `my-workflow` MCP server and `codex-runner.mjs` processes**. While `providers.json` schema `version: 2` blocks older provider writers, older `saveSettings` writers could still race on `<storeDir>/settings.json` during migration.
+> **Important**: Before upgrading from v1.x locally or remotely, **stop/quiesce any running v1.x `my-workflow` MCP server and `codex-runner.mjs` processes**. While `providers.json` schema `version: 2` blocks older provider writers, older `saveSettings` writers could still race on `<storeDir>/settings.json` during migration.
 
-On first launch after upgrade (or during remote sync), the plugin transactionally migrates legacy `providers.json`, `settings.json`, and runtime `settings.json` without touching `credentials.json`. Restart Antigravity MCP after upgrading so the `2.5.0` server (`toolCount: 12`) and Sidecar load. When an already-open Right Sidecar panel detects a newer backend version via `X-My-Workflow-Version`, it shows a top upgrade banner with **立即刷新界面**. `npm run sync:remote` also verifies the deployed Sidecar bundle (`sidecarCheck.ok === true`) and reports any detected running MCP PIDs on `stderr` while keeping `stdout` pure JSON. See [CHANGELOG.md](./CHANGELOG.md) for release notes and breaking changes.
+On first launch after upgrade (or during remote sync / transactional `update`), the plugin migrates legacy `providers.json`, `settings.json` (adding default `appearance` settings for v2.x files), and runtime `settings.json` without touching `credentials.json`. Restart Antigravity MCP after upgrading so the `3.0.0` server (`toolCount: 14`, adding `workflow_app_update` and `workflow_app_storage`) and Sidecar load. When an already-open Right Sidecar panel detects a newer backend version via `X-My-Workflow-Version`, it shows a top upgrade banner with **立即刷新界面**. `npm run sync:remote` also verifies the deployed Sidecar bundle (`sidecarCheck.ok === true`) and reports any detected running MCP PIDs on `stderr` while keeping `stdout` pure JSON. See [CHANGELOG.md](./CHANGELOG.md) for release notes and breaking changes.
 
 ## Remote Sync Setup (Optional)
 
@@ -144,7 +148,7 @@ Copy [`rules/AGENTS.local.md.example`](./rules/AGENTS.local.md.example) to `rule
 
 ## Documentation
 
-- [CHANGELOG.md](./CHANGELOG.md) — Release notes and v1.x → v2.5.0 migration guide
+- [CHANGELOG.md](./CHANGELOG.md) — Release notes and v1.x / v2.x → v3.0.0 migration guide
 - [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) — Upstream MIT icon attribution (`@lobehub/icons-static-svg@1.107.0`)
 - [SECURITY.md](./SECURITY.md) — Zero-secret design, permissions, and vulnerability reporting
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — Development workflow, anti-defensive rules, and privacy hygiene

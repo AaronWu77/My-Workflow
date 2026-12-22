@@ -818,7 +818,7 @@ test("MCP server stdio: resource, minimal my_workflow_panel, app-only visibility
   t.after(() => client.close());
 
   const toolsRes = await client.listTools();
-  assert.equal(toolsRes.tools.length, 12);
+  assert.equal(toolsRes.tools.length, 14);
   const byName = new Map(toolsRes.tools.map((tool) => [tool.name, tool]));
   assert.equal(byName.has("workflow_app_refresh"), false);
   assert.equal(byName.has("workflow_app_agent_detail"), false);
@@ -3591,10 +3591,10 @@ test("v2.0.0 canonical native families, model-capabilities, DSH efforts[], nulla
   fs.mkdirSync(brainRoot, { recursive: true });
 
   // Version bump across manifests
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8")).version, "2.5.1");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8")).version, "2.5.1");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).version, "2.5.1");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).packages[""].version, "2.5.1");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8")).version, "3.0.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8")).version, "3.0.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).version, "3.0.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).packages[""].version, "3.0.0");
 
   // Single canonical native families drive SWARM_PRESET_GROUPS / SWARM_PRESET_MODELS (7 groups: Helium, Hydrogen, Neon, Carbon, Opus 5.5, Sonnet 5.5, Orchestrator/fixed)
   assert.equal(SWARM_NATIVE_FAMILIES.length, 7);
@@ -3799,10 +3799,10 @@ test("v2.0.0 canonical native families, model-capabilities, DSH efforts[], nulla
   });
   await client.connect(transport);
   t.after(() => client.close());
-  assert.equal(client.getServerVersion()?.version, "2.5.1");
+  assert.equal(client.getServerVersion()?.version, "3.0.0");
 
   const toolList = await client.listTools();
-  assert.equal(toolList.tools.length, 12);
+  assert.equal(toolList.tools.length, 14);
 
   const saveRes = await client.callTool({
     name: "workflow_app_save_settings",
@@ -4139,7 +4139,7 @@ test("v2.1.0 .gitattributes, severity rubric, UNINSPECTED_REVIEW 4-state commit 
   });
   await client.connect(transport);
   t.after(() => client.close());
-  assert.equal((await client.listTools()).tools.length, 12);
+  assert.equal((await client.listTools()).tools.length, 14);
 
   const created = await client.callTool({
     name: "workflow_app_save_provider",
@@ -4200,14 +4200,14 @@ test("v2.1.0 .gitattributes, severity rubric, UNINSPECTED_REVIEW 4-state commit 
   }
 });
 
-test("v2.5.0 manifests and lockfile versions are all 2.5.0", () => {
+test("v3.0.0 manifests and lockfile versions are all 3.0.0", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8"));
   const plugin = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8"));
   const lock = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8"));
-  assert.equal(pkg.version, "2.5.1");
-  assert.equal(plugin.version, "2.5.1");
-  assert.equal(lock.version, "2.5.1");
-  assert.equal(lock.packages?.[""]?.version, "2.5.1");
+  assert.equal(pkg.version, "3.0.0");
+  assert.equal(plugin.version, "3.0.0");
+  assert.equal(lock.version, "3.0.0");
+  assert.equal(lock.packages?.[""]?.version, "3.0.0");
 });
 
 test("v2.4.0 containment, missing-dir readState, legacy traversal block, junction alias rejection, and buildAgentDetail ctx-only", (t) => {
@@ -4609,13 +4609,14 @@ test("v2.4.0 sidecar server-core handlers and resolveSidecarAppDataDir (Windows 
     status: 200,
     headers: {
       "Cache-Control": "no-store",
-      "X-My-Workflow-Version": "2.5.1"
+      "X-My-Workflow-Version": "3.0.0"
     },
     body: {
       conversationId: null,
       hasWorkflow: false,
       reason: "no_conversation",
-      serverVersion: "2.5.1"
+      appearance: DEFAULT_WORKFLOW_SETTINGS.appearance,
+      serverVersion: "3.0.0"
     }
   });
   assert.equal(handlers.handleSnapshot({ conversationId: "bad-id" }).status, 400);
@@ -6292,4 +6293,144 @@ process.stdout.write("[codex task | session=sess-code-inc]\\n\\nChecked.\\n" + v
     }).state,
     "inspected"
   );
+});
+
+test("v3.0.0 appearance settings, Sidecar ETag invalidation across all 4 snapshot states, and 14-tool MCP handshake", async (t) => {
+  const root = makeTmpDir(t, "mw-v30-panel-");
+  const codexHome = path.join(root, "codex");
+  const storeDir = path.join(root, "store");
+  const settingsPath = path.join(root, "data", "settings.json");
+  const brainRoot = path.join(root, "brain");
+  const jobsRoot = path.join(storeDir, "jobs");
+  const htmlPath = path.join(root, "panel.html");
+  const settingsHtmlPath = path.join(root, "settings.html");
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(storeDir, { recursive: true });
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  fs.mkdirSync(brainRoot, { recursive: true });
+  fs.mkdirSync(jobsRoot, { recursive: true });
+  fs.writeFileSync(htmlPath, "<html>panel</html>");
+  fs.writeFileSync(settingsHtmlPath, "<html>settings</html>");
+
+  // 1. v2.x settings without appearance normalize cleanly & serialize with defaults
+  const v2Legacy = {
+    version: 1,
+    reviewPolicies: { plan: "converge_5", code: "converge_5" },
+    swarm: { workerModel: "inherit", workerEffort: "follow" },
+    codexOverrides: {
+      plan: { provider: "follow", model: "follow", effort: "follow" },
+      code: { provider: "follow", model: "follow", effort: "follow" }
+    },
+    updatedAt: null
+  };
+  const norm = normalizeWorkflowSettings(v2Legacy);
+  assert.deepEqual(norm.appearance, { surfaceMaterial: "matte", backgroundEffect: "none", palette: "slate" });
+  assert.deepEqual(serializeWorkflowSettingsForDisk(norm).appearance, norm.appearance);
+  assert.throws(() => normalizeWorkflowSettings({ ...v2Legacy, appearance: { palette: "neon" } }));
+  assert.throws(() => normalizeWorkflowSettings({ ...v2Legacy, appearance: { extraKey: true } }));
+
+  const ctx = { codexHome, storeDir, workflowSettingsPath: settingsPath, brainRoot };
+
+  // 2. Partial appearance patch persists & invalidates Sidecar /api/snapshot ETag across live, archive, no_workflow, no_conversation
+  const convId = uuid(901);
+  const convEmpty = uuid(902);
+  const wfDir = path.join(brainRoot, convId, "workflow");
+  const archDir = path.join(wfDir, "archive", "2026-12-20T00-00-00-000Z-a1");
+  fs.mkdirSync(archDir, { recursive: true });
+  fs.mkdirSync(path.join(brainRoot, convEmpty), { recursive: true });
+  fs.writeFileSync(path.join(wfDir, "state.json"), JSON.stringify({ activeStage: "plan_v1" }));
+  fs.writeFileSync(path.join(archDir, "state.json"), JSON.stringify({ activeStage: "done" }));
+  fs.writeFileSync(path.join(archDir, "plan.md"), "# Archived Plan\n");
+
+  const handlers = createSidecarHandlers({ brainRoot, jobsRoot, workflowSettingsPath: settingsPath, htmlPath, ctx });
+  const liveBefore = handlers.handleSnapshot({ conversationId: convId });
+  assert.deepEqual(liveBefore.body.appearance, { surfaceMaterial: "matte", backgroundEffect: "none", palette: "slate" });
+  const noConvBefore = handlers.handleSnapshot({});
+  assert.deepEqual(noConvBefore.body.appearance, { surfaceMaterial: "matte", backgroundEffect: "none", palette: "slate" });
+  const noWfBefore = handlers.handleSnapshot({ conversationId: convEmpty });
+  assert.deepEqual(noWfBefore.body.appearance, { surfaceMaterial: "matte", backgroundEffect: "none", palette: "slate" });
+
+  await saveWorkflowSettings({ appearance: { surfaceMaterial: "liquid-glass", palette: "mauve" } }, ctx);
+  const liveAfter = handlers.handleSnapshot({ conversationId: convId, etag: liveBefore.body.etag, notModified: "1" });
+  assert.equal(liveAfter.status, 200);
+  assert.notEqual(liveAfter.body.etag, liveBefore.body.etag);
+  assert.deepEqual(liveAfter.body.appearance, {
+    surfaceMaterial: "liquid-glass",
+    backgroundEffect: "none",
+    palette: "mauve"
+  });
+  const archAfter = handlers.handleSnapshot({ conversationId: convId, archiveId: "2026-12-20T00-00-00-000Z-a1" });
+  assert.deepEqual(archAfter.body.appearance, liveAfter.body.appearance);
+  const noWfAfter = handlers.handleSnapshot({ conversationId: convEmpty });
+  assert.deepEqual(noWfAfter.body.appearance, liveAfter.body.appearance);
+  const noConvAfter = handlers.handleSnapshot({});
+  assert.deepEqual(noConvAfter.body.appearance, liveAfter.body.appearance);
+
+  // resetToDefaults mutually exclusive with appearance and resets appearance back to defaults
+  await assert.rejects(() => saveWorkflowSettings({ resetToDefaults: true, appearance: { palette: "sand" } }, ctx));
+  const reset = await saveWorkflowSettings({ resetToDefaults: true }, ctx);
+  assert.deepEqual(reset.appearance, { surfaceMaterial: "matte", backgroundEffect: "none", palette: "slate" });
+
+  // 3. 14-tool MCP handshake (version 3.0.0) & new app-only tools workflow_app_update / workflow_app_storage
+  const client = new Client({ name: "v30-mcp-test", version: "1.0.0" });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [SERVER_SCRIPT],
+    env: {
+      ...process.env,
+      CODEX_HOME: codexHome,
+      MY_WORKFLOW_STORE_DIR: storeDir,
+      MY_WORKFLOW_SETTINGS_PATH: settingsPath,
+      MY_WORKFLOW_BRAIN_ROOT: brainRoot,
+      MY_WORKFLOW_HTML_PATH: htmlPath,
+      MY_WORKFLOW_SETTINGS_HTML_PATH: settingsHtmlPath
+    }
+  });
+  await client.connect(transport);
+  t.after(() => client.close());
+  assert.equal(client.getServerVersion()?.version, "3.0.0");
+
+  const listed = await client.listTools();
+  assert.equal(listed.tools.length, 14);
+  const byName = new Map(listed.tools.map((tool) => [tool.name, tool]));
+  assert.deepEqual(byName.get("workflow_app_update")?._meta?.ui?.visibility, ["app"]);
+  assert.deepEqual(byName.get("workflow_app_storage")?._meta?.ui?.visibility, ["app"]);
+
+  // workflow_app_save_settings accepts appearance and rejects resetToDefaults + appearance
+  const savedApp = await client.callTool({
+    name: "workflow_app_save_settings",
+    arguments: { appearance: { backgroundEffect: "topo-contour", palette: "sand" } }
+  });
+  assert.equal(Boolean(savedApp.isError), false);
+  assert.deepEqual(savedApp.structuredContent.settings.appearance, {
+    surfaceMaterial: "matte",
+    backgroundEffect: "topo-contour",
+    palette: "sand"
+  });
+  const badReset = await client.callTool({
+    name: "workflow_app_save_settings",
+    arguments: { resetToDefaults: true, appearance: { palette: "mauve" } }
+  });
+  assert.equal(badReset.isError, true);
+
+  // workflow_app_storage scan + dryRun clean + policy-XOR-items validation
+  const scanRes = await client.callTool({
+    name: "workflow_app_storage",
+    arguments: { action: "scan" }
+  });
+  assert.equal(Boolean(scanRes.isError), false);
+  assert.equal(typeof scanRes.structuredContent.totals?.totalBytes, "number");
+
+  const badClean = await client.callTool({
+    name: "workflow_app_storage",
+    arguments: { action: "clean", policy: { clearCaches: true }, items: { clearCaches: true } }
+  });
+  assert.equal(badClean.isError, true);
+
+  const dryClean = await client.callTool({
+    name: "workflow_app_storage",
+    arguments: { action: "clean", dryRun: true, policy: { clearCaches: true } }
+  });
+  assert.equal(Boolean(dryClean.isError), false);
+  assert.equal(dryClean.structuredContent.dryRun, true);
 });

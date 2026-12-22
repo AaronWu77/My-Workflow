@@ -4,24 +4,26 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { acquireLock, releaseDirLockIfOwned } from "./lib/file-lock.mjs";
 import {
   EXPECTED_MCP_TOOL_COUNT,
   REQUIRED_RUNTIME_DEPS,
   applySyncBundle,
+  assertNoActiveJobsUnderAdmissionLock,
   buildPluginBundle,
   defaultRunNpmCi,
   parseLockfile,
   readConfigSnapshot,
   recoverInterruptedTransaction,
-  resolveInitialExternalPaths,
   resolvePluginTxPaths,
   rollbackNpmSwapTransaction,
   runMcpStdioHandshake,
   verifyLockedDeps,
   verifySidecarBundle,
+  withCanonicalLocks as acquireCanonicalLocks,
   writeFileAtomic
 } from "./lib/remote-sync-core.mjs";
+import { cleanStorage, scanStorage } from "./lib/storage.mjs";
+import { applyReleaseUpdate, checkForUpdate, recoverPendingUpdate } from "./lib/updater.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, "..");
@@ -34,20 +36,31 @@ const UI_BUNDLE_REL_PATHS = Object.freeze([
 ]);
 
 const USAGE = [
-  "Usage: node scripts/install.mjs [install|status|uninstall] [options]",
+  "Usage: node scripts/install.mjs [install|status|uninstall|update|storage] [options]",
   "",
   "Commands:",
   "  install        Install or update my-workflow into <config-dir>/plugins/my-workflow (default)",
   "  status         Inspect installation state, bundles, dependencies, and config.json",
   "  uninstall      Disable my-workflow in config.json (add --purge to remove plugin directory)",
+  "  update         Check or apply the latest GitHub release update",
+  "  storage        Scan or clean disposable jobs, archives, and cache files",
   "",
   "Options:",
-  "  --config-dir <path>  Antigravity config directory (default: ~/.gemini/config)",
-  "  --dry-run            Validate and print planned actions without modifying disk",
-  "  --skip-npm           Skip npm ci; disable plugin if runtime dependencies are missing",
-  "  --purge              With uninstall, also delete <config-dir>/plugins/my-workflow",
-  "  --json               Print structured JSON output",
-  "  --help, -h           Show this help text"
+  "  --config-dir <path>          Antigravity config directory (default: ~/.gemini/config)",
+  "  --dry-run                    Validate and print planned actions without modifying disk",
+  "  --skip-npm                   Skip npm ci; disable plugin if runtime dependencies are missing",
+  "  --purge                      With uninstall, also delete <config-dir>/plugins/my-workflow",
+  "  --check                      With update, check remote release without applying",
+  "  --force                      With update --check, bypass the 6h remote metadata cache",
+  "  --recover                    With update, recover an interrupted update transaction safely",
+  "  --clean                      With storage, run cleanup policy (default is read-only scan)",
+  "  --jobs-older-than <days>     With storage --clean, select jobs older than N days",
+  "  --keep-latest-jobs <n>       With storage --clean, keep N newest unprotected jobs",
+  "  --prune-archives             With storage --clean, delete all committed archives",
+  "  --archives-older-than <days> With storage --clean, delete archives older than N days",
+  "  --clear-caches               With storage --clean, delete disposable cache files",
+  "  --json                       Print structured JSON output",
+  "  --help, -h                   Show this help text"
 ].join("\n");
 
 function expandHomeDir(rawPath) {
@@ -168,54 +181,25 @@ function resolveTxPaths(configDir) {
   return resolvePluginTxPaths(configDir);
 }
 
-async function withCanonicalLocks(paths, fn) {
-  fs.mkdirSync(paths.pluginsDir, { recursive: true });
-  fs.mkdirSync(paths.txDir, { recursive: true });
-  const syncLock = await acquireLock({
-    dir: paths.txDir,
-    lockName: ".my-workflow-sync.lock",
-    timeoutMs: SYNC_LOCK_TIMEOUT_MS
+export async function withCanonicalLocks(paths, fn, opts = {}) {
+  return acquireCanonicalLocks(paths, fn, {
+    lockModuleUrl: LOCK_MODULE_URL,
+    timeoutMs: SYNC_LOCK_TIMEOUT_MS,
+    ...opts
   });
-  let providersLock = null;
-  let dataGuardLock = null;
-  let settingsLock = null;
-  try {
-    const initialPaths = resolveInitialExternalPaths(paths.livePluginDir, paths.txPath);
-    fs.mkdirSync(initialPaths.storeDir, { recursive: true, mode: 0o700 });
-    providersLock = await acquireLock({
-      dir: initialPaths.storeDir,
-      lockName: "providers.lock",
-      timeoutMs: SYNC_LOCK_TIMEOUT_MS
-    });
-    dataGuardLock = await acquireLock({
-      dir: paths.txDir,
-      lockName: `.${PLUGIN_DIR_NAME}-data.lock`,
-      timeoutMs: SYNC_LOCK_TIMEOUT_MS
-    });
-    const initSettingsDir = path.dirname(initialPaths.workflowSettingsPath);
-    if (fs.existsSync(initSettingsDir)) {
-      settingsLock = await acquireLock({
-        dir: initSettingsDir,
-        lockName: "settings.lock",
-        timeoutMs: SYNC_LOCK_TIMEOUT_MS
-      });
-    }
-    return await fn(initialPaths);
-  } finally {
-    try {
-      if (settingsLock) releaseDirLockIfOwned(settingsLock);
-    } finally {
-      try {
-        if (dataGuardLock) releaseDirLockIfOwned(dataGuardLock);
-      } finally {
-        try {
-          if (providersLock) releaseDirLockIfOwned(providersLock);
-        } finally {
-          releaseDirLockIfOwned(syncLock);
-        }
-      }
-    }
-  }
+}
+
+async function recoverUnderCanonicalLocks(paths, initialPaths) {
+  await recoverInterruptedTransaction({
+    configDir: paths.configDir,
+    txDir: paths.txDir,
+    configPath: paths.configPath,
+    livePluginDir: paths.livePluginDir,
+    backupDir: paths.backupDir,
+    extBackupDir: paths.extBackupDir,
+    txPath: paths.txPath,
+    storeDir: initialPaths.storeDir
+  });
 }
 
 function buildIsolatedMcpEnv(initialPaths) {
@@ -226,6 +210,14 @@ function buildIsolatedMcpEnv(initialPaths) {
     MY_WORKFLOW_STORE_DIR: initialPaths.storeDir,
     MY_WORKFLOW_SETTINGS_PATH: initialPaths.workflowSettingsPath
   };
+}
+
+function parseNonNegativeNumberFlag(raw, flagName, { integer = false } = {}) {
+  const num = Number(raw);
+  if (raw === "" || !Number.isFinite(num) || num < 0 || (integer && !Number.isInteger(num))) {
+    throw new Error(`${flagName} must be a non-negative ${integer ? "integer" : "number"}.`);
+  }
+  return num;
 }
 
 export function parseInstallArgs(argv) {
@@ -239,33 +231,79 @@ export function parseInstallArgs(argv) {
   let purge = false;
   let json = false;
   let help = false;
+  let check = false;
+  let force = false;
+  let recover = false;
+  let clean = false;
+  let jobsOlderThanDays;
+  let keepLatestJobs;
+  let pruneAllArchives = false;
+  let archivesOlderThanDays;
+  let clearCaches = false;
+
+  const takeValue = (arg, idx, flagName) => {
+    if (arg.startsWith(`${flagName}=`)) {
+      const val = arg.slice(flagName.length + 1);
+      if (val === "") throw new Error(`Missing value for ${flagName}.`);
+      return { val, nextIdx: idx };
+    }
+    if (idx + 1 >= argv.length || argv[idx + 1] === "") {
+      throw new Error(`Missing value for ${flagName}.`);
+    }
+    return { val: argv[idx + 1], nextIdx: idx + 1 };
+  };
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") {
       help = true;
-    } else if (arg === "--config-dir") {
-      if (i + 1 >= argv.length || !argv[i + 1]) {
-        throw new Error("Missing value for --config-dir.");
-      }
-      configDir = expandHomeDir(argv[++i]);
-    } else if (arg.startsWith("--config-dir=")) {
-      const val = arg.slice("--config-dir=".length);
-      if (!val) throw new Error("Missing value for --config-dir.");
+    } else if (arg === "--config-dir" || arg.startsWith("--config-dir=")) {
+      const { val, nextIdx } = takeValue(arg, i, "--config-dir");
       configDir = expandHomeDir(val);
+      i = nextIdx;
     } else if (arg === "--dry-run") {
       dryRun = true;
     } else if (arg === "--skip-npm") {
       skipNpm = true;
     } else if (arg === "--purge") {
       purge = true;
+    } else if (arg === "--check") {
+      check = true;
+    } else if (arg === "--force") {
+      force = true;
+    } else if (arg === "--recover") {
+      recover = true;
+    } else if (arg === "--clean") {
+      clean = true;
+    } else if (arg === "--jobs-older-than" || arg.startsWith("--jobs-older-than=")) {
+      const { val, nextIdx } = takeValue(arg, i, "--jobs-older-than");
+      jobsOlderThanDays = parseNonNegativeNumberFlag(val, "--jobs-older-than");
+      i = nextIdx;
+    } else if (arg === "--keep-latest-jobs" || arg.startsWith("--keep-latest-jobs=")) {
+      const { val, nextIdx } = takeValue(arg, i, "--keep-latest-jobs");
+      keepLatestJobs = parseNonNegativeNumberFlag(val, "--keep-latest-jobs", { integer: true });
+      i = nextIdx;
+    } else if (arg === "--prune-archives") {
+      pruneAllArchives = true;
+    } else if (arg === "--archives-older-than" || arg.startsWith("--archives-older-than=")) {
+      const { val, nextIdx } = takeValue(arg, i, "--archives-older-than");
+      archivesOlderThanDays = parseNonNegativeNumberFlag(val, "--archives-older-than");
+      i = nextIdx;
+    } else if (arg === "--clear-caches") {
+      clearCaches = true;
     } else if (arg === "--json") {
       json = true;
     } else if (arg.startsWith("-")) {
       throw new Error(`Unknown option "${arg}".`);
     } else if (command === null) {
-      if (arg !== "install" && arg !== "status" && arg !== "uninstall") {
-        throw new Error(`Unknown command "${arg}". Expected install, status, or uninstall.`);
+      if (
+        arg !== "install" &&
+        arg !== "status" &&
+        arg !== "uninstall" &&
+        arg !== "update" &&
+        arg !== "storage"
+      ) {
+        throw new Error(`Unknown command "${arg}". Expected install, status, uninstall, update, or storage.`);
       }
       command = arg;
     } else {
@@ -280,8 +318,41 @@ export function parseInstallArgs(argv) {
   if (skipNpm && resolvedCommand !== "install") {
     throw new Error("--skip-npm is only valid with the install command.");
   }
+  if ((check || force || recover) && resolvedCommand !== "update") {
+    throw new Error("--check, --force, and --recover are only valid with the update command.");
+  }
+  if (recover && (check || dryRun || force)) {
+    throw new Error("--recover cannot be combined with --check, --dry-run, or --force.");
+  }
+  const hasStorageCleanFlags =
+    clean ||
+    jobsOlderThanDays !== undefined ||
+    keepLatestJobs !== undefined ||
+    pruneAllArchives ||
+    archivesOlderThanDays !== undefined ||
+    clearCaches;
+  if (hasStorageCleanFlags && resolvedCommand !== "storage") {
+    throw new Error("Storage cleanup flags are only valid with the storage command.");
+  }
 
-  return { command: resolvedCommand, configDir, dryRun, skipNpm, purge, json, help };
+  return {
+    command: resolvedCommand,
+    configDir,
+    dryRun,
+    skipNpm,
+    purge,
+    json,
+    help,
+    check,
+    force,
+    recover,
+    clean,
+    jobsOlderThanDays,
+    keepLatestJobs,
+    pruneAllArchives,
+    archivesOlderThanDays,
+    clearCaches
+  };
 }
 
 function runStatus({ sourceRoot, paths }) {
@@ -356,15 +427,7 @@ async function runInPlaceInstall({ sourceRoot, paths, opts, deps }) {
   }
 
   return withCanonicalLocks(paths, async (initialPaths) => {
-    recoverInterruptedTransaction({
-      configDir: paths.configDir,
-      txDir: paths.txDir,
-      configPath: paths.configPath,
-      livePluginDir: paths.livePluginDir,
-      backupDir: paths.backupDir,
-      extBackupDir: paths.extBackupDir,
-      txPath: paths.txPath
-    });
+    await recoverUnderCanonicalLocks(paths, initialPaths);
 
     const configSnap = readConfigSnapshot(paths.configPath);
     const liveModulesDir = path.join(paths.livePluginDir, "node_modules");
@@ -583,16 +646,8 @@ async function runUninstall({ sourceRoot, paths, opts }) {
     };
   }
 
-  return withCanonicalLocks(paths, async () => {
-    recoverInterruptedTransaction({
-      configDir: paths.configDir,
-      txDir: paths.txDir,
-      configPath: paths.configPath,
-      livePluginDir: paths.livePluginDir,
-      backupDir: paths.backupDir,
-      extBackupDir: paths.extBackupDir,
-      txPath: paths.txPath
-    });
+  return withCanonicalLocks(paths, async (initialPaths) => {
+    await recoverUnderCanonicalLocks(paths, initialPaths);
 
     const configSnap = readConfigSnapshot(paths.configPath);
     const hadLive = fs.existsSync(paths.livePluginDir);
@@ -630,6 +685,37 @@ function formatTextOutput(result) {
     ];
     return lines.join("\n") + "\n";
   }
+  if (result.command === "update") {
+    if (result.action === "recover") {
+      return `Recovered interrupted my-workflow update transaction: ${result.targetDir || "ok"}\n`;
+    }
+    if (result.action === "check") {
+      return [
+        `Update check (${result.repo || "unknown"}): ${result.ok ? "ok" : `error (${result.error})`}`,
+        `Current: ${result.currentVersion || "not installed"} (${result.installMode})`,
+        `Latest: ${result.latestVersion || result.cachedRemote?.latestVersion || "unknown"}`,
+        `Available: ${result.updateAvailable ? "yes" : "no"} | Can apply: ${result.canApply ? "yes" : "no"}`,
+        ...(result.blockMessage ? [`Note: ${result.blockMessage}`] : [])
+      ].join("\n") + "\n";
+    }
+    return `Updated my-workflow (${result.mode}) from v${result.previousVersion} to v${result.version}: ${result.targetDir}\n`;
+  }
+  if (result.command === "storage") {
+    if (result.action === "scan") {
+      const t = result.totals;
+      return [
+        `My Workflow Storage Scan`,
+        `Jobs: ${t.jobsCount} (${t.protectedJobsCount} protected, ${t.staleActiveJobsCount} stale active) — ${t.jobsBytes} bytes`,
+        `Archives: ${t.archivesCount} — ${t.archivesBytes} bytes`,
+        `Caches: ${t.cachesCount} — ${t.cachesBytes} bytes`,
+        `Total: ${t.totalBytes} bytes`
+      ].join("\n") + "\n";
+    }
+    if (result.dryRun) {
+      return `Storage dry run: jobs=${result.plannedJobs.length}, archives=${result.plannedArchives.length}, caches=${result.plannedCaches.length}, estimatedFreedBytes=${result.estimatedFreedBytes}\n`;
+    }
+    return `Storage cleaned: deletedJobs=${result.deletedJobs.length}, deletedArchives=${result.deletedArchives.length}, deletedCaches=${result.deletedCaches.length}, freedBytes=${result.freedBytes}\n`;
+  }
   if (result.dryRun) {
     return `Dry run (${result.command}): target=${result.targetDir} version=${result.version}\n`;
   }
@@ -655,6 +741,37 @@ export async function runInstallCli(argv = process.argv.slice(2), deps = {}) {
   }
   if (opts.command === "uninstall") {
     return runUninstall({ sourceRoot, paths, opts });
+  }
+  if (opts.command === "update") {
+    const checkImpl = deps.checkForUpdateImpl || checkForUpdate;
+    const applyImpl = deps.applyReleaseUpdateImpl || applyReleaseUpdate;
+    const recoverImpl = deps.recoverPendingUpdateImpl || recoverPendingUpdate;
+    if (opts.recover) {
+      const res = await recoverImpl({ configDir: opts.configDir });
+      return { ...res, command: "update", action: "recover" };
+    }
+    if (opts.check || opts.dryRun) {
+      const res = await checkImpl({ configDir: opts.configDir, force: opts.force });
+      return { ...res, command: "update", action: "check" };
+    }
+    const res = await applyImpl({ configDir: opts.configDir });
+    return { ...res, command: "update", action: "apply" };
+  }
+  if (opts.command === "storage") {
+    const scanImpl = deps.scanStorageImpl || scanStorage;
+    const cleanImpl = deps.cleanStorageImpl || cleanStorage;
+    if (!opts.clean) {
+      const res = scanImpl();
+      return { ok: true, ...res, command: "storage", action: "scan" };
+    }
+    const policy = {};
+    if (opts.jobsOlderThanDays !== undefined) policy.jobsOlderThanDays = opts.jobsOlderThanDays;
+    if (opts.keepLatestJobs !== undefined) policy.keepLatestJobs = opts.keepLatestJobs;
+    if (opts.pruneAllArchives) policy.pruneAllArchives = true;
+    if (opts.archivesOlderThanDays !== undefined) policy.archivesOlderThanDays = opts.archivesOlderThanDays;
+    if (opts.clearCaches) policy.clearCaches = true;
+    const res = await cleanImpl({ policy, dryRun: opts.dryRun });
+    return { ...res, command: "storage", action: "clean" };
   }
   if (sameRealPath(sourceRoot, paths.livePluginDir)) {
     return runInPlaceInstall({ sourceRoot, paths, opts, deps });

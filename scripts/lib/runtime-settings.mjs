@@ -161,12 +161,50 @@ export function normalizeRuntimeSettings(raw) {
   };
 }
 
+export const PLUGIN_TX_DIR_NAME = ".my-workflow-tx";
+export const PLUGIN_TX_FILE_NAME = ".my-workflow.tx.json";
+
+export function resolvePendingPluginUpdateTxPath(resolvedCtx, opts = {}) {
+  if (typeof opts?.configDir === "string" && opts.configDir.trim()) {
+    return path.join(path.resolve(opts.configDir), PLUGIN_TX_DIR_NAME, PLUGIN_TX_FILE_NAME);
+  }
+  const settingsDir = path.dirname(resolvedCtx.workflowSettingsPath);
+  const pluginDir = path.dirname(settingsDir);
+  const pluginsParent = path.dirname(pluginDir);
+  const configDir = path.dirname(pluginsParent);
+  if (
+    path.basename(settingsDir) === "data" &&
+    path.basename(pluginsParent) === "plugins" &&
+    configDir !== pluginsParent
+  ) {
+    return path.join(configDir, PLUGIN_TX_DIR_NAME, PLUGIN_TX_FILE_NAME);
+  }
+  return null;
+}
+
+export function hasPendingPluginUpdateTx(resolvedCtx, opts = {}) {
+  const pendingTxPath = resolvePendingPluginUpdateTxPath(resolvedCtx, opts);
+  return Boolean(pendingTxPath && fs.existsSync(pendingTxPath));
+}
+
+export function isProviderTxOverlayAllowed(resolvedCtx, tx, opts = {}) {
+  if (typeof tx?.ownerTxId === "string" && tx.ownerTxId.trim().length > 0) {
+    return false;
+  }
+  return !hasPendingPluginUpdateTx(resolvedCtx, opts);
+}
+
 export function loadSettings(ctx) {
   const resolvedCtx = resolveRuntimeContext(ctx);
   const txPath = path.join(resolvedCtx.storeDir, "provider.tx.json");
   if (fs.existsSync(txPath)) {
     const tx = JSON.parse(fs.readFileSync(txPath, "utf8"));
-    if (tx?.version === 1 && tx?.phase === "applying" && tx?.nextRuntimeSettings) {
+    if (
+      tx?.version === 1 &&
+      tx?.phase === "applying" &&
+      tx?.nextRuntimeSettings &&
+      isProviderTxOverlayAllowed(resolvedCtx, tx)
+    ) {
       return normalizeRuntimeSettings(tx.nextRuntimeSettings);
     }
   }

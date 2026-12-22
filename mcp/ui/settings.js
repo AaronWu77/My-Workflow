@@ -24,17 +24,86 @@ import {
   connectSettingsApp,
   createSettingsController,
   rebaseTargetSettings,
-  resolveTargetNativeFamilyEffort
+  resolveTargetNativeFamilyEffort,
+  syncSettingsTheme
 } from "./settings/controller.js";
 import { THIRD_PARTY_ICON_ATTRIBUTION } from "./settings/icons.js";
 import { createDialogs } from "./settings/dialogs.js";
+import { createAppearanceRenderer } from "./settings/render-appearance.js";
 import {
   buildCodingPickerModel,
   computeLiveSliderBindingKey,
   createOrchestrationRenderer
 } from "./settings/render-orchestration.js";
 import { createProvidersRenderer } from "./settings/render-providers.js";
+import { createStorageRenderer } from "./settings/render-storage.js";
+import { createUpdaterRenderer } from "./settings/render-updater.js";
 import { createUsageRenderer } from "./settings/render-usage.js";
+import {
+  applyAppearanceAttributes,
+  bindTileGlintPointer,
+  buildDotMatrixBanner,
+  buildTopoBackdrop
+} from "./visual-primitives.js";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function buildToolbarIcon(doc, kind) {
+  const mk = (tag, attrs, ...kids) => {
+    const n = doc.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v !== undefined && v !== null && v !== false) n.setAttribute(k, String(v));
+    }
+    for (const kid of kids) {
+      if (kid) n.append(kid);
+    }
+    return n;
+  };
+  const svgAttrs = {
+    viewBox: "0 0 24 24",
+    width: 16,
+    height: 16,
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": 1.8,
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+    focusable: "false"
+  };
+  if (kind === "appearance") {
+    return mk(
+      "svg",
+      svgAttrs,
+      mk("circle", { cx: 12, cy: 12, r: 3.2 }),
+      mk("path", { d: "M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" })
+    );
+  }
+  if (kind === "update") {
+    return mk(
+      "svg",
+      svgAttrs,
+      mk("path", { d: "M12 3v11" }),
+      mk("path", { d: "M7.5 10.5L12 15l4.5-4.5" }),
+      mk("path", { d: "M4.5 17.5v1.5a1.5 1.5 0 001.5 1.5h12a1.5 1.5 0 001.5-1.5v-1.5" })
+    );
+  }
+  if (kind === "sync") {
+    return mk(
+      "svg",
+      svgAttrs,
+      mk("path", { d: "M20 12a8 8 0 11-2.34-5.66L20 8.5" }),
+      mk("path", { d: "M20 4v4.5h-4.5" })
+    );
+  }
+  return mk(
+    "svg",
+    svgAttrs,
+    mk("path", { d: "M4 12a8 8 0 1013.66-5.66L16 8" }),
+    mk("path", { d: "M4 7v5h5" }),
+    mk("path", { d: "M12 8.5v4l2.5 1.5" })
+  );
+}
 
 if (typeof globalThis !== "undefined") {
   globalThis.__MY_WORKFLOW_ICON_ATTRIBUTION__ = THIRD_PARTY_ICON_ATTRIBUTION;
@@ -61,7 +130,8 @@ export {
   buildCodingPickerModel,
   computeLiveSliderBindingKey,
   createSettingsController,
-  connectSettingsApp
+  connectSettingsApp,
+  syncSettingsTheme
 };
 
 /**
@@ -422,18 +492,44 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
 
   const renderProvidersPanel = createProvidersRenderer({
     el,
+    doc,
     controller,
     openProviderEditorDialog,
     openDeleteProviderDialog,
     onAfterError: () => render()
   });
 
+  const renderStorageSection = createStorageRenderer({
+    el,
+    doc,
+    controller
+  });
+
+  const renderAppearanceDrawer = createAppearanceRenderer({
+    el,
+    doc,
+    controller
+  });
+
+  const renderUpdaterDrawer = createUpdaterRenderer({
+    el,
+    doc,
+    controller
+  });
+
   const renderUsagePanel = createUsageRenderer({
     el,
+    doc,
     controller,
     getRenderToken,
-    getIsSyncingDom
+    getIsSyncingDom,
+    renderStorageSection
   });
+
+  const unbindGlint = bindTileGlintPointer(
+    rootEl,
+    doc?.defaultView || (typeof window !== "undefined" ? window : null)
+  );
 
   function render() {
     if (isDisposed) return;
@@ -488,40 +584,97 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
       pendingReturnFocusKey = null;
     }
     const status = controller.getSaveStatus();
+    const appearance = applyAppearanceAttributes(doc, st.draftSettings?.appearance);
+    const showTopo = appearance.backgroundEffect === "topo-contour";
+    const hasUpdateDot = Boolean(st.updateInfo?.updateAvailable);
 
     const header = el(
-      "div",
-      { className: "settings-header" },
+      "header",
+      { className: "settings-header omt-hero" },
       el(
         "div",
-        { className: "header-top" },
-        el("span", { className: "header-title", textContent: "My Workflow 总控中心" }),
-        el("span", {
-          className: `save-pill ${status.key}`,
-          textContent: status.label
+        { className: "omt-hero-banner" },
+        buildDotMatrixBanner(doc, "MY WORKFLOW", {
+          cols: 68,
+          rows: 9,
+          ariaLabel: "MY WORKFLOW",
+          className: "omt-dotmatrix"
         })
       ),
       el(
         "div",
-        { className: "header-actions" },
-        el("button", {
-          type: "button",
-          className: "btn",
-          "data-focus-key": "btn:sync",
-          disabled: st.syncing || st.loading,
-          textContent: st.syncing ? "同步中…" : "↻ 同步线路",
-          onclick: () => void controller.loadSettings()
-        }),
-        el("button", {
-          type: "button",
-          className: "btn",
-          "data-focus-key": "btn:reset",
-          disabled: st.loading || st.saving,
-          textContent: "恢复默认设置",
-          onclick: () => void controller.resetToDefaults()
+        { className: "header-top" },
+        el(
+          "div",
+          { className: "header-title-row" },
+          el("span", { className: "header-title", textContent: "My Workflow 总控中心" }),
+          el("span", { className: "version-pill mono", textContent: "v3.0.0" })
+        ),
+        el("span", {
+          className: `save-pill ${status.key}`,
+          textContent: status.label
         })
       )
     );
+
+    const appearanceBtn = el(
+      "button",
+      {
+        type: "button",
+        className: `omt-circle-btn${st.appearanceDrawerOpen ? " is-active" : ""}`,
+        "data-focus-key": "btn:appearance",
+        "aria-label": "外观与材质",
+        "aria-pressed": st.appearanceDrawerOpen ? "true" : "false",
+        title: "外观与材质",
+        onclick: () => controller.toggleAppearanceDrawer()
+      },
+      buildToolbarIcon(doc, "appearance")
+    );
+
+    const updateBtn = el(
+      "button",
+      {
+        type: "button",
+        className: `omt-circle-btn${st.updateDrawerOpen ? " is-active" : ""}`,
+        "data-focus-key": "btn:update",
+        "aria-label": hasUpdateDot ? "检查更新（发现新版本）" : "检查更新",
+        "aria-pressed": st.updateDrawerOpen ? "true" : "false",
+        title: hasUpdateDot ? "发现新版本，点击查看" : "检查更新",
+        onclick: () => controller.toggleUpdateDrawer()
+      },
+      buildToolbarIcon(doc, "update"),
+      hasUpdateDot ? el("span", { className: "omt-notif-dot", "aria-hidden": "true" }) : null
+    );
+
+    const syncBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn omt-circle-btn",
+        "data-focus-key": "btn:sync",
+        "aria-label": st.syncing ? "同步中" : "同步线路",
+        title: st.syncing ? "同步中…" : "同步线路",
+        disabled: st.syncing || st.loading,
+        onclick: () => void controller.loadSettings()
+      },
+      buildToolbarIcon(doc, "sync")
+    );
+
+    const resetBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn omt-circle-btn",
+        "data-focus-key": "btn:reset",
+        "aria-label": "恢复默认设置",
+        title: "恢复默认设置",
+        disabled: st.loading || st.saving,
+        onclick: () => void controller.resetToDefaults()
+      },
+      buildToolbarIcon(doc, "reset")
+    );
+
+    const headerActions = el("div", { className: "header-actions omt-utility-group" }, syncBtn, resetBtn);
 
     const loadErrorBanner = st.loadError
       ? el(
@@ -574,13 +727,21 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
         [
           el(
             "div",
-            { className: "shell" },
-            header,
-            loadErrorBanner,
-            el("div", {
-              className: "empty-hint",
-              textContent: st.loading ? "正在加载全局设置…" : "暂无可显示的设置数据"
-            })
+            { className: "shell omt-shell" },
+            showTopo ? buildTopoBackdrop(doc) : null,
+            el(
+              "div",
+              { className: "shell-content" },
+              header,
+              el("div", { className: "omt-nav-bar" }, el("div", { className: "omt-utility-group" }, appearanceBtn, updateBtn), headerActions),
+              renderAppearanceDrawer(st),
+              renderUpdaterDrawer(st),
+              loadErrorBanner,
+              el("div", {
+                className: "empty-hint",
+                textContent: st.loading ? "正在加载全局设置…" : "暂无可显示的设置数据"
+              })
+            )
           )
         ],
         new Map()
@@ -631,12 +792,20 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
     const tablist = el(
       "div",
       {
-        className: "cc-tablist",
+        className: "cc-tablist omt-pill",
         focusgroup: "tablist nomemory",
         role: "tablist",
         "aria-label": "My Workflow 总控中心"
       },
       tabButtons
+    );
+
+    const navBar = el(
+      "div",
+      { className: "omt-nav-bar" },
+      el("div", { className: "omt-utility-group" }, appearanceBtn, updateBtn),
+      tablist,
+      headerActions
     );
 
     const panels = TABS.map((t) => {
@@ -671,10 +840,27 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
       return panelNode;
     });
 
-    const tabsWrap = el("div", { className: "cc-tabs-wrap" }, tablist, panels);
+    const tabsWrap = el("div", { className: "cc-tabs-wrap" }, panels);
 
     syncRootChildren(
-      [el("div", { className: "shell" }, header, loadErrorBanner, saveErrorBanner, tabsWrap)],
+      [
+        el(
+          "div",
+          { className: "shell omt-shell" },
+          showTopo ? buildTopoBackdrop(doc) : null,
+          el(
+            "div",
+            { className: "shell-content" },
+            header,
+            navBar,
+            renderAppearanceDrawer(st),
+            renderUpdaterDrawer(st),
+            loadErrorBanner,
+            saveErrorBanner,
+            tabsWrap
+          )
+        )
+      ],
       incomingSliderHandles
     );
     restoreOpenPopover(st.activeTab);
@@ -709,6 +895,7 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
   render.dispose = () => {
     if (isDisposed) return;
     isDisposed = true;
+    unbindGlint();
     clearSliderPointerUpTimer();
     const handles = Array.from(mountedSliderHandles.values());
     mountedSliderHandles.clear();
@@ -729,10 +916,11 @@ function mountSettings() {
   const rootEl = document.getElementById("app");
   if (!rootEl) return;
 
-  const app = new App({ name: "My Workflow 总控中心", version: "2.3.0" }, {});
+  const app = new App({ name: "My Workflow 总控中心", version: "3.0.0" }, {});
   let renderFn = () => {};
   const controller = createSettingsController({ app, onRender: () => renderFn() });
   renderFn = createSettingsRenderer({ rootEl, controller, doc: document });
+  syncSettingsTheme({ doc: document, win: window });
 
   document.addEventListener("visibilitychange", () => {
     controller.handleVisibilityChange();
@@ -749,9 +937,11 @@ function mountSettings() {
 
   renderFn();
 
-  void connectSettingsApp({ app, controller })
+  void connectSettingsApp({ app, controller, doc: document, win: window })
     .then(() => {
       void controller.ensureUsageLoaded({ silent: true });
+      void controller.scanStorage({ silent: true });
+      void controller.checkUpdate({ force: false });
     })
     .catch((err) => {
       controller.state.loading = false;

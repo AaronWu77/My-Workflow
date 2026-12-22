@@ -1,3 +1,24 @@
+import { APPEARANCE_DEFAULTS } from "../visual-primitives.js";
+
+export { APPEARANCE_DEFAULTS };
+
+export const APPEARANCE_MATERIALS = Object.freeze([
+  { value: "matte", label: "哑光默认", desc: "冷静沉稳、低对比发丝框" },
+  { value: "liquid-glass", label: "液态玻璃", desc: "柔和微光与通透磨砂层" }
+]);
+
+export const APPEARANCE_BACKGROUNDS = Object.freeze([
+  { value: "none", label: "纯净", desc: "纯粹单色哑光画布" },
+  { value: "topo-contour", label: "地形等高线", desc: "轻盈矢量等高线背景" }
+]);
+
+export const APPEARANCE_PALETTES = Object.freeze([
+  { value: "slate", label: "Slate", desc: "冷调石板" },
+  { value: "neutral", label: "Neutral", desc: "纯粹中性" },
+  { value: "sand", label: "Sand", desc: "温润暖砂" },
+  { value: "mauve", label: "Mauve", desc: "柔雾淡紫" }
+]);
+
 export const DEFAULT_SETTINGS = {
   version: 1,
   reviewPolicies: { plan: "converge_5", code: "converge_5" },
@@ -6,6 +27,7 @@ export const DEFAULT_SETTINGS = {
     plan: { provider: "follow", model: "follow", effort: "follow" },
     code: { provider: "follow", model: "follow", effort: "follow" }
   },
+  appearance: { ...APPEARANCE_DEFAULTS },
   updatedAt: null
 };
 
@@ -19,7 +41,7 @@ export const POLICY_OPTIONS = [
 export const TABS = [
   { id: "orchestration", label: "工作流编排" },
   { id: "providers", label: "模型与线路" },
-  { id: "usage", label: "额度与记录" }
+  { id: "usage", label: "额度与存储" }
 ];
 
 export const ORCHESTRATOR_DISPLAY_LABELS = Object.freeze({
