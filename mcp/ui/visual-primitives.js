@@ -148,13 +148,13 @@ export function resolvePixelToneForVendor(vendorKey) {
 export function buildDotMatrixBanner(
   doc,
   text,
-  { cols = 48, rows = 9, ariaLabel = text, className = "omt-dotmatrix" } = {}
+  { cols = 0, rows = 7, ariaLabel = text, className = "omt-dotmatrix" } = {}
 ) {
   const raw = String(text ?? "").toUpperCase();
-  const safeRows = Math.max(7, Math.floor(Number(rows) || 9));
-  const topOffset = Math.max(1, Math.floor((safeRows - 5) / 2));
+  const safeRows = Math.max(5, Math.floor(Number(rows) || 7));
+  const topOffset = Math.max(0, Math.floor((safeRows - 5) / 2));
   const lit = new Set();
-  let cursor = 2;
+  let cursor = 0;
   for (const ch of raw) {
     const glyph = BITMAP_FONT[ch] || BITMAP_FONT[" "];
     for (let r = 0; r < glyph.length; r += 1) {
@@ -168,10 +168,14 @@ export function buildDotMatrixBanner(
     cursor += glyph[0].length + 1;
   }
 
-  const totalCols = Math.max(Math.max(1, Math.floor(Number(cols) || 48)), cursor + 1);
-  const offsetX = Math.floor((totalCols - (cursor - 1)) / 2);
-  const cell = 6;
-  const gap = 2;
+  const contentCols = Math.max(1, cursor - 1);
+  const requestedCols = Math.floor(Number(cols) || 0);
+  const totalCols = requestedCols > contentCols ? requestedCols : contentCols;
+  const offsetX = Math.floor((totalCols - contentCols) / 2);
+  // Exact same 5px dot / 8px pitch as buildDotMatrixCanvas — render ONLY lit glyph dots
+  // so the seamless background dot-matrix canvas itself provides all unlit dots with zero halo.
+  const cell = 5;
+  const gap = 3;
   const step = cell + gap;
   const svgW = totalCols * step - gap;
   const svgH = safeRows * step - gap;
@@ -179,16 +183,16 @@ export function buildDotMatrixBanner(
   const rects = [];
   for (let r = 0; r < safeRows; r += 1) {
     for (let c = 0; c < totalCols; c += 1) {
-      const isLit = lit.has(`${c - offsetX},${r}`);
+      if (!lit.has(`${c - offsetX},${r}`)) continue;
       rects.push(
         svgNode(doc, "rect", {
           x: c * step,
           y: r * step,
           width: cell,
           height: cell,
-          rx: "1.8",
-          fill: isLit ? "var(--omt-led-on)" : "var(--omt-led-off)",
-          class: isLit ? "omt-led-dot is-lit" : "omt-led-dot"
+          rx: "1.2",
+          fill: "var(--omt-led-on)",
+          class: "omt-led-dot is-lit"
         })
       );
     }
@@ -199,6 +203,8 @@ export function buildDotMatrixBanner(
     doc,
     "svg",
     {
+      width: svgW,
+      height: svgH,
       viewBox: `0 0 ${svgW} ${svgH}`,
       class: className,
       role: label ? "img" : undefined,
@@ -211,18 +217,19 @@ export function buildDotMatrixBanner(
 }
 
 /**
- * Build a deterministic right-edge CSS-driven pixel-mosaic dissolve SVG tail.
+ * Build a deterministic right-edge CSS-driven pixel-mosaic dissolve SVG tail
+ * locked to the exact same 5px dot / 8px pitch as the full-canvas dot-matrix.
  */
 export function buildPixelMosaicTail(
   doc,
   toneKey = "neutral",
-  { seed = 11, cols = 16, rows = 8, className = "" } = {}
+  { seed = 11, cols = 15, rows = 8, className = "" } = {}
 ) {
   const safeTone = resolvePixelToneForVendor(toneKey);
-  const safeCols = Math.max(2, Math.floor(Number(cols) || 16));
+  const safeCols = Math.max(2, Math.floor(Number(cols) || 15));
   const safeRows = Math.max(2, Math.floor(Number(rows) || 8));
   const cell = 5;
-  const gap = 1.5;
+  const gap = 3;
   const step = cell + gap;
   const w = safeCols * step - gap;
   const h = safeRows * step - gap;
@@ -242,11 +249,11 @@ export function buildPixelMosaicTail(
         const alpha = (0.2 + progress * 0.72) * (0.65 + rand() * 0.35);
         rects.push(
           svgNode(doc, "rect", {
-            x: (c * step).toFixed(1),
-            y: (r * step).toFixed(1),
+            x: c * step,
+            y: r * step,
             width: cell,
             height: cell,
-            rx: "1.1",
+            rx: "1.2",
             fill: "var(--omt-pixel-color)",
             "fill-opacity": alpha.toFixed(2)
           })
@@ -260,10 +267,233 @@ export function buildPixelMosaicTail(
     doc,
     "svg",
     {
+      width: w,
+      height: h,
       viewBox: `0 0 ${w} ${h}`,
       preserveAspectRatio: "xMaxYMin meet",
       class: cls,
       "aria-hidden": "true",
+      focusable: "false"
+    },
+    ...rects
+  );
+}
+
+/**
+ * Build a full-bleed continuous 1:1 CSS-pixel 8px-pitch / 5px-dot canvas substrate
+ * with soft grid-aligned ambient color-lit dot clusters. Pure createElementNS, zero innerHTML.
+ */
+export function buildDotMatrixCanvas(
+  doc,
+  { id = "mw-dm-canvas", width = 1440, height = 1080, className = "omt-dot-canvas" } = {}
+) {
+  const safeW = Math.max(480, Math.floor(Number(width) || 1440));
+  const safeH = Math.max(480, Math.floor(Number(height) || 1080));
+  const step = 8;
+  const cell = 5;
+  const offset = 1.5;
+  const rx = "1.2";
+  const cols = Math.ceil(safeW / step);
+  const rows = Math.ceil(safeH / step);
+  const patId = `dm-base-${String(id).replace(/[^a-zA-Z0-9_-]/g, "") || "bg"}`;
+
+  const pat = svgNode(
+    doc,
+    "pattern",
+    { id: patId, width: step, height: step, patternUnits: "userSpaceOnUse" },
+    svgNode(doc, "rect", {
+      x: offset,
+      y: offset,
+      width: cell,
+      height: cell,
+      rx,
+      fill: "var(--omt-canvas-dot)"
+    })
+  );
+  const defs = svgNode(doc, "defs", {}, pat);
+
+  const clusters = [
+    { cx: 14, cy: 10, rx: 24, ry: 14, color: "var(--omt-ambient-1)", peak: 0.28 },
+    { cx: 64, cy: 18, rx: 26, ry: 16, color: "var(--omt-ambient-4)", peak: 0.22 },
+    { cx: 42, cy: 74, rx: 28, ry: 18, color: "var(--omt-ambient-2)", peak: 0.22 },
+    { cx: 12, cy: 96, rx: 22, ry: 15, color: "var(--omt-ambient-3)", peak: 0.18 }
+  ];
+
+  let seed = Array.from(String(id || "mw")).reduce((a, ch) => a + ch.charCodeAt(0) * 31, 97) % 2147483647 || 97;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  const litDots = [];
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      for (const cl of clusters) {
+        const dx = (c - cl.cx) / cl.rx;
+        const dy = (r - cl.cy) / cl.ry;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < 1.0) {
+          const falloff = Math.pow(1 - d2, 1.75);
+          if (rand() < falloff * 0.82) {
+            const opacity = (cl.peak * falloff * (0.55 + 0.45 * rand())).toFixed(2);
+            litDots.push(
+              svgNode(doc, "rect", {
+                x: (c * step + offset).toFixed(1),
+                y: (r * step + offset).toFixed(1),
+                width: cell,
+                height: cell,
+                rx,
+                fill: cl.color,
+                "fill-opacity": opacity
+              })
+            );
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Omit viewBox intentionally so 1 SVG user unit === 1 exact CSS pixel at all viewport sizes.
+  return svgNode(
+    doc,
+    "svg",
+    {
+      width: "100%",
+      height: "100%",
+      class: className,
+      "aria-hidden": "true",
+      focusable: "false"
+    },
+    defs,
+    svgNode(doc, "rect", { x: 0, y: 0, width: "100%", height: "100%", fill: `url(#${patId})` }),
+    ...litDots
+  );
+}
+
+const DOT_GLYPHS = Object.freeze({
+  spark: ["010", "111", "010"],
+  flow: ["110", "011", "110"],
+  plan: ["111", "101", "111"],
+  code: ["101", "010", "101"],
+  review: ["011", "111", "110"],
+  provider: ["010", "111", "101"],
+  storage: ["111", "101", "111"],
+  updater: ["010", "010", "111"],
+  palette: ["101", "010", "101"],
+  agent: ["101", "111", "010"]
+});
+
+/**
+ * Build a crisp 3x3 dot-matrix micro-glyph matching the canvas LED language.
+ */
+export function buildDotGlyph(doc, name = "spark", tone = "accent") {
+  const pat = DOT_GLYPHS[name] || DOT_GLYPHS.spark;
+  const colorVar =
+    tone === "ok"
+      ? "var(--c-ok, #34d399)"
+      : tone === "warn"
+        ? "var(--c-warn, #fbbf24)"
+        : tone === "purple"
+          ? "var(--c-accent, #a78bfa)"
+          : tone === "danger"
+            ? "var(--c-err, #f87171)"
+            : "var(--omt-led-on)";
+  const cell = 3.1;
+  const gap = 1.4;
+  const step = cell + gap;
+  const size = (3 * step - gap).toFixed(1);
+  const rects = [];
+  for (let r = 0; r < 3; r += 1) {
+    for (let c = 0; c < 3; c += 1) {
+      const on = pat[r][c] === "1";
+      rects.push(
+        svgNode(doc, "rect", {
+          x: (c * step).toFixed(1),
+          y: (r * step).toFixed(1),
+          width: cell,
+          height: cell,
+          rx: "0.8",
+          fill: on ? colorVar : "var(--omt-led-off)"
+        })
+      );
+    }
+  }
+  return svgNode(
+    doc,
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: `0 0 ${size} ${size}`,
+      class: "omt-dot-glyph",
+      "aria-hidden": "true",
+      focusable: "false"
+    },
+    ...rects
+  );
+}
+
+/**
+ * Build a crisp 1-row or 2-row dot-matrix LED meter bar strictly via createElementNS.
+ */
+export function buildDotMatrixMeter(
+  doc,
+  { cols = 32, rows = 2, ratio = 0, tone = "ok", activeCol = -1, ariaLabel = "", className = "omt-dm-meter" } = {}
+) {
+  const safeCols = Math.max(6, Math.min(64, Math.floor(Number(cols) || 32)));
+  const safeRows = Math.max(1, Math.min(3, Math.floor(Number(rows) || 2)));
+  const clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
+  const filledCols = Math.round(clamped * safeCols);
+  const colorVar =
+    tone === "danger"
+      ? "var(--c-err, #f87171)"
+      : tone === "warn"
+        ? "var(--c-warn, #fbbf24)"
+        : tone === "accent"
+          ? "var(--omt-led-on)"
+          : "var(--c-ok, #34d399)";
+  const cell = 5;
+  const gap = 3;
+  const step = cell + gap;
+  const w = safeCols * step - gap;
+  const h = safeRows * step - gap;
+  const rects = [];
+  for (let r = 0; r < safeRows; r += 1) {
+    for (let c = 0; c < safeCols; c += 1) {
+      let fill = "var(--omt-led-off)";
+      let opacity = "0.9";
+      if (c === activeCol) {
+        fill = "var(--omt-led-on)";
+        opacity = "1";
+      } else if (c < filledCols) {
+        fill = colorVar;
+        opacity = r === 0 ? "0.92" : "0.72";
+      }
+      rects.push(
+        svgNode(doc, "rect", {
+          x: c * step,
+          y: r * step,
+          width: cell,
+          height: cell,
+          rx: "1.2",
+          fill,
+          "fill-opacity": opacity
+        })
+      );
+    }
+  }
+  return svgNode(
+    doc,
+    "svg",
+    {
+      width: w,
+      height: h,
+      viewBox: `0 0 ${w} ${h}`,
+      class: className,
+      role: ariaLabel ? "img" : undefined,
+      "aria-label": ariaLabel || undefined,
+      "aria-hidden": ariaLabel ? undefined : "true",
       focusable: "false"
     },
     ...rects

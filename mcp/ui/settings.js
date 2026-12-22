@@ -42,7 +42,9 @@ import { createUsageRenderer } from "./settings/render-usage.js";
 import {
   applyAppearanceAttributes,
   bindTileGlintPointer,
+  buildDotGlyph,
   buildDotMatrixBanner,
+  buildDotMatrixCanvas,
   buildTopoBackdrop
 } from "./visual-primitives.js";
 
@@ -593,26 +595,27 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
       { className: "settings-header omt-hero" },
       el(
         "div",
-        { className: "omt-hero-banner" },
-        buildDotMatrixBanner(doc, "MY WORKFLOW", {
-          cols: 68,
-          rows: 9,
-          ariaLabel: "MY WORKFLOW",
-          className: "omt-dotmatrix"
-        })
-      ),
-      el(
-        "div",
         { className: "header-top" },
         el(
           "div",
           { className: "header-title-row" },
+          buildDotGlyph(doc, "spark", "accent"),
           el("span", { className: "header-title", textContent: "My Workflow 总控中心" }),
           el("span", { className: "version-pill mono", textContent: "v3.0.0" })
         ),
         el("span", {
           className: `save-pill ${status.key}`,
           textContent: status.label
+        })
+      ),
+      el(
+        "div",
+        { className: "omt-hero-banner" },
+        buildDotMatrixBanner(doc, "MY WORKFLOW", {
+          cols: 0,
+          rows: 5,
+          ariaLabel: "MY WORKFLOW",
+          className: "omt-dotmatrix"
         })
       )
     );
@@ -847,6 +850,7 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
         el(
           "div",
           { className: "shell omt-shell" },
+          buildDotMatrixCanvas(doc, { id: "cc-dm-bg", width: 1120, height: 920 }),
           showTopo ? buildTopoBackdrop(doc) : null,
           el(
             "div",

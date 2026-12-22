@@ -1892,7 +1892,7 @@ export function createSettingsController({
     } catch (err) {
       if (state.disposed) return null;
       state.updateApplying = false;
-      state.updateError = err?.message || "恢复中断事务失败";
+      state.updateError = err?.message || "修复中断的更新失败";
       onRender(state);
       return null;
     }
@@ -1902,7 +1902,7 @@ export function createSettingsController({
     const sc = res?.structuredContent;
     if (res?.isError || !sc || typeof sc !== "object" || sc.ok !== true) {
       const baseMsg = res?.isError
-        ? sc?.message || sc?.error || res?.content?.[0]?.text || "恢复中断事务失败"
+        ? sc?.message || sc?.error || res?.content?.[0]?.text || "修复中断的更新失败"
         : sc?.message || sc?.error || "恢复响应格式无效（缺少有效结果）";
       const extra = [];
       if (Array.isArray(sc?.conflictingPaths) && sc.conflictingPaths.length > 0) {

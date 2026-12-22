@@ -1,6 +1,6 @@
 import { EXTERNAL_PROVIDER_PREFIX, POLICY_OPTIONS } from "./constants.js";
 import { resolveTargetNativeFamilyEffort } from "./controller.js";
-import { buildPixelMosaicTail, resolvePixelToneForVendor } from "../visual-primitives.js";
+import { buildDotGlyph, buildPixelMosaicTail, resolvePixelToneForVendor } from "../visual-primitives.js";
 import {
   codingEngineLabel,
   escapeCss,
@@ -510,11 +510,16 @@ export function createOrchestrationRenderer({
 
     return el(
       "nav",
-      { className: "topology-card omt-group", "aria-label": "工作流团队分工拓扑" },
+      { className: "topology-card omt-group", "aria-label": "谁负责哪一步" },
       el(
         "div",
         { className: "topology-head" },
-        el("span", { className: "topology-title", textContent: "团队分工拓扑" }),
+        el(
+          "span",
+          { className: "topology-title omt-title-with-glyph" },
+          buildDotGlyph(doc, "flow", "accent"),
+          el("span", { textContent: "谁负责哪一步" })
+        ),
         st.saving ? el("span", { className: "topology-saving-chip", textContent: "保存中…" }) : null
       ),
       el("ol", { className: "topology-track" }, anchorItem, stageItems)

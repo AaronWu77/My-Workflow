@@ -39,7 +39,7 @@ export const POLICY_OPTIONS = [
 ];
 
 export const TABS = [
-  { id: "orchestration", label: "工作流编排" },
+  { id: "orchestration", label: "流程设置" },
   { id: "providers", label: "模型与线路" },
   { id: "usage", label: "额度与存储" }
 ];

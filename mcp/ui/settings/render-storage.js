@@ -1,4 +1,4 @@
-import { buildPixelMosaicTail } from "../visual-primitives.js";
+import { buildDotGlyph, buildPixelMosaicTail } from "../visual-primitives.js";
 import { fmtBytes, fmtTimestampShort } from "./format.js";
 
 function protectReasonLabel(job) {
@@ -58,12 +58,13 @@ export function createStorageRenderer({ el, doc, controller }) {
         el(
           "div",
           { className: "omt-drawer-title-row" },
+          buildDotGlyph(doc, "storage", "warn"),
           el("h2", { id: "cc-storage-heading", className: "section-title", textContent: "存储回收站" }),
           scan ? el("span", { className: "badge", textContent: fmtBytes(sum.totalBytes) }) : null
         ),
         el("div", {
           className: "omt-drawer-sub",
-          textContent: "只读扫描本地 Job 日志、归档记录与可丢弃缓存；执行前必须经过 dry-run 预览确认"
+          textContent: "查看历史任务记录、旧归档和缓存占了多少空间，清理前会先预览可释放大小"
         })
       ),
       el(

@@ -3,29 +3,34 @@
   --in-oklab: ;
   --in-oklch: ;
 
-  /* Oh My Tab-inspired Light Token Matrix (default palette: slate) */
-  --omt-bg: #f9f9fb;
-  --omt-group: #f1f3f6;
-  --omt-group-alt: #f4f2f7;
-  --omt-tile: #ffffff;
+  /* Oh My Tab-inspired Seamless Dot-Matrix Canvas Light Tokens (default palette: slate) */
+  --omt-bg: #eef0f5;
+  --omt-group: rgba(255, 255, 255, 0.80);
+  --omt-group-alt: rgba(246, 247, 251, 0.84);
+  --omt-tile: rgba(255, 255, 255, 0.88);
   --omt-fg: #1f2329;
   --omt-muted: #555d69;
-  --omt-hairline: rgba(15, 23, 42, 0.085);
-  --omt-hairline-hover: rgba(15, 23, 42, 0.16);
+  --omt-hairline: rgba(15, 23, 42, 0.095);
+  --omt-hairline-hover: rgba(15, 23, 42, 0.17);
   --omt-control-border: #767e8a;
   --omt-control-border-hover: #4b5360;
-  --omt-led-off: rgba(120, 120, 150, 0.12);
-  --omt-led-on: #68529e;
-  --omt-led-glow: rgba(104, 82, 158, 0.28);
+  --omt-canvas-dot: rgba(24, 30, 44, 0.075);
+  --omt-ambient-1: #3c6fe0;
+  --omt-ambient-2: #179665;
+  --omt-ambient-3: #d47238;
+  --omt-ambient-4: #7250d9;
+  --omt-led-off: rgba(24, 30, 44, 0.13);
+  --omt-led-on: #191f2d;
+  --omt-led-glow: rgba(60, 111, 224, 0.20);
   --omt-topo: rgba(104, 82, 158, 0.12);
-  --omt-pill-bg: #ffffff;
-  --omt-btn-bg: #ffffff;
+  --omt-pill-bg: rgba(255, 255, 255, 0.88);
+  --omt-btn-bg: rgba(255, 255, 255, 0.90);
   --omt-btn-primary: #1f2329;
   --omt-btn-primary-fg: #ffffff;
-  --omt-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
+  --omt-shadow: 0 6px 20px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
   --omt-glint: rgba(255, 255, 255, 0.42);
   --omt-glass-grad: none;
-  --omt-backdrop: none;
+  --omt-backdrop: blur(8px);
   --omt-glass-inset: none;
 
   /* 8 CSS-driven right-edge pixel-mosaic dissolve tones (Light watercolor) */
@@ -108,25 +113,30 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --omt-bg: #17181b;
-  --omt-group: #202126;
-  --omt-group-alt: #222128;
-  --omt-tile: #1a1b1f;
+  --omt-bg: #12141a;
+  --omt-group: rgba(24, 27, 35, 0.82);
+  --omt-group-alt: rgba(27, 30, 39, 0.86);
+  --omt-tile: rgba(20, 23, 30, 0.86);
   --omt-fg: #eaecef;
   --omt-muted: #949ba8;
-  --omt-hairline: rgba(255, 255, 255, 0.08);
-  --omt-hairline-hover: rgba(255, 255, 255, 0.15);
+  --omt-hairline: rgba(255, 255, 255, 0.09);
+  --omt-hairline-hover: rgba(255, 255, 255, 0.16);
   --omt-control-border: #6d7380;
   --omt-control-border-hover: #98a0b0;
-  --omt-led-off: rgba(255, 255, 255, 0.06);
-  --omt-led-on: #9fb4f5;
-  --omt-led-glow: rgba(159, 180, 245, 0.45);
+  --omt-canvas-dot: rgba(255, 255, 255, 0.055);
+  --omt-ambient-1: #5f92ff;
+  --omt-ambient-2: #46d99e;
+  --omt-ambient-3: #e89b6e;
+  --omt-ambient-4: #a78bfa;
+  --omt-led-off: rgba(255, 255, 255, 0.10);
+  --omt-led-on: #eef2fc;
+  --omt-led-glow: rgba(159, 180, 245, 0.42);
   --omt-topo: rgba(159, 180, 245, 0.1);
-  --omt-pill-bg: #1f2025;
-  --omt-btn-bg: #222328;
+  --omt-pill-bg: rgba(28, 31, 40, 0.88);
+  --omt-btn-bg: rgba(31, 35, 45, 0.90);
   --omt-btn-primary: #eaecef;
-  --omt-btn-primary-fg: #17181b;
-  --omt-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --omt-btn-primary-fg: #12141a;
+  --omt-shadow: 0 8px 26px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.24);
   --omt-glint: rgba(255, 255, 255, 0.14);
 
   --px-gemini: #2d406b;
@@ -184,25 +194,30 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --omt-bg: #17181b;
-    --omt-group: #202126;
-    --omt-group-alt: #222128;
-    --omt-tile: #1a1b1f;
+    --omt-bg: #12141a;
+    --omt-group: rgba(24, 27, 35, 0.82);
+    --omt-group-alt: rgba(27, 30, 39, 0.86);
+    --omt-tile: rgba(20, 23, 30, 0.86);
     --omt-fg: #eaecef;
     --omt-muted: #949ba8;
-    --omt-hairline: rgba(255, 255, 255, 0.08);
-    --omt-hairline-hover: rgba(255, 255, 255, 0.15);
+    --omt-hairline: rgba(255, 255, 255, 0.09);
+    --omt-hairline-hover: rgba(255, 255, 255, 0.16);
     --omt-control-border: #6d7380;
     --omt-control-border-hover: #98a0b0;
-    --omt-led-off: rgba(255, 255, 255, 0.06);
-    --omt-led-on: #9fb4f5;
-    --omt-led-glow: rgba(159, 180, 245, 0.45);
+    --omt-canvas-dot: rgba(255, 255, 255, 0.055);
+    --omt-ambient-1: #5f92ff;
+    --omt-ambient-2: #46d99e;
+    --omt-ambient-3: #e89b6e;
+    --omt-ambient-4: #a78bfa;
+    --omt-led-off: rgba(255, 255, 255, 0.10);
+    --omt-led-on: #eef2fc;
+    --omt-led-glow: rgba(159, 180, 245, 0.42);
     --omt-topo: rgba(159, 180, 245, 0.1);
-    --omt-pill-bg: #1f2025;
-    --omt-btn-bg: #222328;
+    --omt-pill-bg: rgba(28, 31, 40, 0.88);
+    --omt-btn-bg: rgba(31, 35, 45, 0.90);
     --omt-btn-primary: #eaecef;
-    --omt-btn-primary-fg: #17181b;
-    --omt-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --omt-btn-primary-fg: #12141a;
+    --omt-shadow: 0 8px 26px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.24);
     --omt-glint: rgba(255, 255, 255, 0.14);
 
     --px-gemini: #2d406b;
@@ -273,67 +288,67 @@
   --omt-tile: #ffffff;
 }
 [data-palette="sand"] {
-  --omt-bg: #f9f9f8;
-  --omt-group: #f2f1ee;
-  --omt-group-alt: #f4f2ee;
-  --omt-tile: #ffffff;
+  --omt-bg: #f1efe9;
+  --omt-group: rgba(255, 253, 248, 0.82);
+  --omt-group-alt: rgba(248, 245, 238, 0.85);
+  --omt-tile: rgba(255, 254, 251, 0.90);
 }
 [data-palette="mauve"] {
-  --omt-bg: #faf9fb;
-  --omt-group: #f3f1f6;
-  --omt-group-alt: #f5f2f8;
-  --omt-tile: #ffffff;
+  --omt-bg: #f1eef5;
+  --omt-group: rgba(255, 253, 255, 0.82);
+  --omt-group-alt: rgba(247, 244, 251, 0.85);
+  --omt-tile: rgba(255, 254, 255, 0.90);
 }
 
 [data-theme="dark"][data-palette="slate"] {
-  --omt-bg: #17181b;
-  --omt-group: #202126;
-  --omt-group-alt: #222128;
-  --omt-tile: #1a1b1f;
+  --omt-bg: #12141a;
+  --omt-group: rgba(24, 27, 35, 0.82);
+  --omt-group-alt: rgba(27, 30, 39, 0.86);
+  --omt-tile: rgba(20, 23, 30, 0.86);
 }
 [data-theme="dark"][data-palette="neutral"] {
-  --omt-bg: #191919;
-  --omt-group: #222223;
-  --omt-group-alt: #252527;
-  --omt-tile: #1c1c1e;
+  --omt-bg: #151517;
+  --omt-group: rgba(29, 29, 31, 0.82);
+  --omt-group-alt: rgba(33, 33, 36, 0.86);
+  --omt-tile: rgba(24, 24, 26, 0.86);
 }
 [data-theme="dark"][data-palette="sand"] {
-  --omt-bg: #191918;
-  --omt-group: #232220;
-  --omt-group-alt: #262421;
-  --omt-tile: #1d1c1a;
+  --omt-bg: #161513;
+  --omt-group: rgba(31, 29, 26, 0.82);
+  --omt-group-alt: rgba(35, 33, 29, 0.86);
+  --omt-tile: rgba(26, 25, 22, 0.86);
 }
 [data-theme="dark"][data-palette="mauve"] {
-  --omt-bg: #1a191b;
-  --omt-group: #232127;
-  --omt-group-alt: #26232a;
-  --omt-tile: #1d1c20;
+  --omt-bg: #151319;
+  --omt-group: rgba(30, 27, 36, 0.82);
+  --omt-group-alt: rgba(34, 30, 41, 0.86);
+  --omt-tile: rgba(25, 23, 30, 0.86);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"])[data-palette="slate"] {
-    --omt-bg: #17181b;
-    --omt-group: #202126;
-    --omt-group-alt: #222128;
-    --omt-tile: #1a1b1f;
+    --omt-bg: #12141a;
+    --omt-group: rgba(24, 27, 35, 0.82);
+    --omt-group-alt: rgba(27, 30, 39, 0.86);
+    --omt-tile: rgba(20, 23, 30, 0.86);
   }
   :root:not([data-theme="light"])[data-palette="neutral"] {
-    --omt-bg: #191919;
-    --omt-group: #222223;
-    --omt-group-alt: #252527;
-    --omt-tile: #1c1c1e;
+    --omt-bg: #151517;
+    --omt-group: rgba(29, 29, 31, 0.82);
+    --omt-group-alt: rgba(33, 33, 36, 0.86);
+    --omt-tile: rgba(24, 24, 26, 0.86);
   }
   :root:not([data-theme="light"])[data-palette="sand"] {
-    --omt-bg: #191918;
-    --omt-group: #232220;
-    --omt-group-alt: #262421;
-    --omt-tile: #1d1c1a;
+    --omt-bg: #161513;
+    --omt-group: rgba(31, 29, 26, 0.82);
+    --omt-group-alt: rgba(35, 33, 29, 0.86);
+    --omt-tile: rgba(26, 25, 22, 0.86);
   }
   :root:not([data-theme="light"])[data-palette="mauve"] {
-    --omt-bg: #1a191b;
-    --omt-group: #232127;
-    --omt-group-alt: #26232a;
-    --omt-tile: #1d1c20;
+    --omt-bg: #151319;
+    --omt-group: rgba(30, 27, 36, 0.82);
+    --omt-group-alt: rgba(34, 30, 41, 0.86);
+    --omt-tile: rgba(25, 23, 30, 0.86);
   }
 }
 
@@ -455,7 +470,7 @@ body {
   color: var(--omt-fg);
   font-size: 12.5px;
   line-height: 1.45;
-  padding: 16px 14px 28px;
+  padding: 0;
   min-height: 100vh;
   scrollbar-color: var(--omt-scrollbar-thumb) var(--omt-scrollbar-track);
   -webkit-font-smoothing: antialiased;
@@ -479,11 +494,13 @@ summary:focus-visible {
 }
 
 .shell {
-  max-width: 720px;
+  width: min(88%, 620px);
+  max-width: calc(100% - 48px);
   margin: 0 auto;
+  padding: 18px 0 32px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 15px;
 }
 
 .omt-shell {
@@ -498,6 +515,7 @@ summary:focus-visible {
   gap: 14px;
 }
 
+.omt-dot-canvas,
 .omt-topo-bg {
   position: fixed;
   inset: 0;
@@ -505,6 +523,30 @@ summary:focus-visible {
   height: 100%;
   pointer-events: none;
   z-index: 0;
+}
+
+.omt-dot-glyph {
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.omt-title-with-glyph {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.omt-dm-meter {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  margin-top: 2px;
+}
+
+.quota-dm-meter {
+  margin-top: 4px;
 }
 
 /* Shared Oh My Tab Surfaces */
@@ -566,26 +608,30 @@ summary:focus-visible {
   z-index: 0;
 }
 
-/* Hero Electronic Dot-Matrix LED Display */
+/* Open-Canvas Hero Electronic Dot-Matrix LED Display (lights directly from canvas!) */
 .omt-hero {
-  background: var(--omt-group);
-  border: 1px solid var(--omt-hairline);
-  border-radius: 18px;
-  padding: 14px 16px 12px;
-  gap: 10px;
-  backdrop-filter: var(--omt-backdrop);
-  -webkit-backdrop-filter: var(--omt-backdrop);
-  box-shadow: var(--omt-glass-inset), var(--omt-shadow);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 6px 4px 2px;
+  gap: 8px;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
 }
 
 .omt-hero-banner {
   width: 100%;
-  max-width: 520px;
-  margin: 0 auto;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 4px auto 2px;
+  padding: 4px 0;
 }
 
 .omt-dotmatrix {
-  width: 100%;
+  width: auto;
+  max-width: 100%;
   height: auto;
   display: block;
 }
@@ -3698,6 +3744,7 @@ input[type="range"].effort-range-slider::-moz-range-thumb {
     outline-offset: 1px;
   }
 
+  .omt-dot-canvas,
   .omt-topo-bg,
   .omt-pixel-tail,
   .omt-tile-glint {

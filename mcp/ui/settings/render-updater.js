@@ -1,8 +1,8 @@
-import { buildPixelMosaicTail } from "../visual-primitives.js";
+import { buildDotGlyph, buildPixelMosaicTail } from "../visual-primitives.js";
 
 function installModeLabel(mode) {
-  if (mode === "git") return "Git 快进事务";
-  if (mode === "tarball") return "Tarball 校验更新";
+  if (mode === "git") return "Git 直接更新";
+  if (mode === "tarball") return "安装包校验更新";
   if (mode === "uninstalled") return "未检测到安装";
   return mode || "未知模式";
 }
@@ -28,11 +28,11 @@ export function createUpdaterRenderer({ el, doc, controller }) {
     const checkFailed = info?.ok === false;
 
     const statusBadge = st.updateApplying
-      ? el("span", { className: "badge blue", textContent: canRecover && !canApply ? "恢复事务中…" : "事务更新中…" })
+      ? el("span", { className: "badge blue", textContent: canRecover && !canApply ? "正在修复更新…" : "正在更新…" })
       : st.updateResult?.ok
         ? el("span", { className: "badge ok", textContent: "已完成更新" })
         : canRecover
-          ? el("span", { className: "badge warn", textContent: "待恢复事务" })
+          ? el("span", { className: "badge warn", textContent: "上次更新中断" })
           : updateAvailable
             ? el("span", { className: "badge accent", textContent: `发现 v${latestVersion}` })
             : checkFailed
@@ -46,7 +46,7 @@ export function createUpdaterRenderer({ el, doc, controller }) {
 
     const blockers = [];
     if (info?.pendingTransaction) {
-      blockers.push("检测到未完成事务，请先安全恢复并检查状态后再继续更新。");
+      blockers.push("上次更新中途断开了，请先修复再继续更新。");
     }
     if (activeJobIds.length > 0) {
       blockers.push(`存在 ${activeJobIds.length} 个进行中任务（${activeJobIds.slice(0, 3).join(", ")}），完成后才可执行更新。`);
@@ -61,10 +61,10 @@ export function createUpdaterRenderer({ el, doc, controller }) {
       ? st.updateConfirmArmed
         ? el(
             "div",
-            { className: "inline-confirm-row", role: "group", "aria-label": "确认恢复中断的更新事务" },
+            { className: "inline-confirm-row", role: "group", "aria-label": "确认修复上次中断的更新" },
             el("span", {
               className: "inline-confirm-text",
-              textContent: "将按冲突保护规则校验并恢复中断的更新事务（保留任何崩溃后的本地修改）"
+              textContent: "会安全还原上次中断的更新，你后来改过的本地文件会被保留"
             }),
             el(
               "div",
@@ -74,7 +74,7 @@ export function createUpdaterRenderer({ el, doc, controller }) {
                 className: "btn primary",
                 "data-focus-key": "updater:confirm",
                 disabled: st.updateApplying,
-                textContent: st.updateApplying ? "恢复中…" : "确认恢复中断事务",
+                textContent: st.updateApplying ? "修复中…" : "确认修复更新",
                 onclick: () => void controller.recoverUpdate()
               }),
               el("button", {
@@ -95,7 +95,7 @@ export function createUpdaterRenderer({ el, doc, controller }) {
               className: "btn primary",
               "data-focus-key": "updater:arm",
               disabled: st.updateApplying || st.updateLoading,
-              textContent: "恢复中断的更新事务",
+              textContent: "修复上次中断的更新",
               onclick: () => controller.setUpdateConfirmArmed(true)
             })
           )
@@ -103,10 +103,10 @@ export function createUpdaterRenderer({ el, doc, controller }) {
         ? st.updateConfirmArmed
           ? el(
               "div",
-              { className: "inline-confirm-row", role: "group", "aria-label": "确认执行事务更新" },
+              { className: "inline-confirm-row", role: "group", "aria-label": "确认开始更新" },
               el("span", {
                 className: "inline-confirm-text",
-                textContent: `将通过 ${installModeLabel(info?.installMode)} 安全升级至 v${latestVersion}（自动校验并支持冲突保护回滚）`
+                textContent: `将通过 ${installModeLabel(info?.installMode)} 安全升级至 v${latestVersion}（自动校验，出错自动回滚）`
               }),
               el(
                 "div",
@@ -116,7 +116,7 @@ export function createUpdaterRenderer({ el, doc, controller }) {
                   className: "btn primary",
                   "data-focus-key": "updater:confirm",
                   disabled: st.updateApplying,
-                  textContent: st.updateApplying ? "更新中…" : "确认执行事务更新",
+                  textContent: st.updateApplying ? "更新中…" : "确认开始更新",
                   onclick: () => void controller.applyUpdate()
                 }),
                 el("button", {
@@ -160,7 +160,8 @@ export function createUpdaterRenderer({ el, doc, controller }) {
           el(
             "div",
             { className: "omt-drawer-title-row" },
-            el("span", { className: "omt-drawer-title", textContent: "版本检查与安全更新" }),
+            buildDotGlyph(doc, "updater", "ok"),
+            el("span", { className: "omt-drawer-title", textContent: "检查更新" }),
             statusBadge
           ),
           el("div", {

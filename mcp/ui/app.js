@@ -3,7 +3,10 @@ import {
   APPEARANCE_DEFAULTS,
   applyAppearanceAttributes,
   bindTileGlintPointer,
+  buildDotGlyph,
   buildDotMatrixBanner,
+  buildDotMatrixCanvas,
+  buildDotMatrixMeter,
   buildPixelMosaicTail,
   buildTopoBackdrop,
   resolvePixelToneForVendor
@@ -2267,7 +2270,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     const docRef = activeDoc();
     return el(
       "section",
-      { className: "digest-card omt-group", "aria-label": "当前阶段结论速览" },
+      { className: "digest-card", "aria-label": "当前阶段结论速览" },
       active.length > 0
         ? el(
             "div",
@@ -2629,12 +2632,15 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           "div",
           { className: "omt-stage-banner-wrap" },
           buildDotMatrixBanner(d, stageText, {
-            cols: 48,
-            rows: 9,
+            cols: 0,
+            rows: 5,
             ariaLabel: `工作流阶段 ${stageText}`,
             className: "omt-dotmatrix stage-dotmatrix"
           })
         )
+      : null;
+    const dotCanvasNode = d
+      ? buildDotMatrixCanvas(d, { id: "sc-dm-bg", width: 640, height: 960 })
       : null;
     const topoNode =
       d && activeAppearance.backgroundEffect === "topo-contour"
@@ -2726,6 +2732,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
         el(
           "div",
           { className: "shell" },
+          dotCanvasNode,
           topoNode,
           upgradeNode,
           topbar,
@@ -2827,7 +2834,9 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       el(
         "div",
         { className: "pipeline-head" },
-        el("span", { className: "pipeline-title", textContent: "6 步工作流" }),
+        el("span", {
+          className: "pipeline-title omt-title-with-glyph"
+        }, d ? buildDotGlyph(d, "flow", isDone ? "ok" : "accent") : null, el("span", { textContent: "6 步工作流" })),
         el(
           "div",
           { className: "badge-row" },
@@ -2866,6 +2875,16 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           )
         )
       ),
+      d
+        ? buildDotMatrixMeter(d, {
+            cols: 30,
+            rows: 1,
+            ratio: Math.max(0, Math.min(1, Number(wf.stepNumber || 0) / 6)),
+            tone: isDone ? "ok" : "accent",
+            activeCol: wf.isRunning ? Math.min(29, Math.max(0, Math.round((Number(wf.stepNumber || 1) / 6) * 30) - 1)) : -1,
+            className: "omt-dm-meter pipeline-dm-meter"
+          })
+        : null,
       el(
         "div",
         { className: "stage-banner" },
@@ -2934,6 +2953,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       el(
         "div",
         { className: "shell" },
+        dotCanvasNode,
         topoNode,
         upgradeNode,
         topbar,

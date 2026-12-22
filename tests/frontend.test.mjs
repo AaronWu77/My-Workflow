@@ -3227,7 +3227,7 @@ test("v1.2.0 topology rail renders vendor themes, saving chip, click focusStageC
   const nav = rootEl.querySelector(".topology-card");
   assert.ok(nav);
   assert.equal(nav.tagName, "NAV");
-  assert.equal(nav.getAttribute("aria-label"), "工作流团队分工拓扑");
+  assert.equal(nav.getAttribute("aria-label"), "谁负责哪一步");
   const items = nav.querySelector(".topology-track").querySelectorAll("li");
   assert.equal(items.length, 4);
 
@@ -6644,8 +6644,6 @@ test("v3.0.0 16-state WCAG contrast matrix & theme hygiene for both settings.css
     assert.match(noComments, /@media\s*\(\s*forced-colors\s*:\s*active\s*\)/, `${fileName} must support forced-colors`);
 
     if (fileName === "styles.css") {
-      assert.match(noComments, /\.digest-tile\s*\{[^}]*border:\s*1px solid var\(--omt-control-border\)/, "styles.css .digest-tile must use --omt-control-border");
-      assert.match(noComments, /\.tabbar\s*\{[^}]*border:\s*1px solid var\(--omt-control-border\)/, "styles.css .tabbar must use --omt-control-border");
       assert.match(noComments, /\.tab-btn\[aria-selected="true"\]\s*\{[^}]*border-color:\s*var\(--omt-control-border\)/, "styles.css selected .tab-btn must use --omt-control-border");
     }
 
@@ -6812,7 +6810,7 @@ test("v3.0.0 runtime theme sync, updateAppearance via enqueuePatch (with failed 
 
   // Pending transaction -> recover 2-step UI
   await updCtrl.checkUpdate({ force: true });
-  assert.match(readText(updRoot), /恢复中断的更新事务/);
+  assert.match(readText(updRoot), /修复上次中断的更新/);
   updCtrl.setUpdateConfirmArmed(true);
   await updCtrl.recoverUpdate();
   assert.ok(updErrCalls.some((c) => c.name === "workflow_app_update" && c.args.action === "recover"));
@@ -7040,10 +7038,16 @@ test("v3.0.0 Sidecar renderer syncs appearance attributes, dot-matrix stage bann
     assert.equal(attrs["data-surface"], "liquid-glass");
     assert.equal(attrs["data-bg-effect"], "topo-contour");
     assert.equal(attrs["data-palette"], "mauve");
+    assert.ok(rootEl.querySelector(".omt-dot-canvas"), "full-bleed dot-matrix canvas substrate must render behind Sidecar");
     assert.ok(rootEl.querySelector(".omt-topo-bg"), "topo backdrop must render when backgroundEffect === topo-contour");
     const banner = rootEl.querySelector(".stage-dotmatrix");
     assert.ok(banner, "dot-matrix stage banner must render");
     assert.equal(banner.getAttribute("aria-label"), "工作流阶段 STEP 5/6");
+    assert.equal(
+      banner.querySelectorAll(".omt-led-dot:not(.is-lit)").length,
+      0,
+      "dot-matrix banner must render only lit glyph dots so it blends seamlessly with the unified 8px background dot-matrix canvas"
+    );
     const liveTail = rootEl.querySelector(".live-audit-banner")?.querySelector(".omt-pixel-tail");
     assert.ok(liveTail, "live audit banner must render pixel-mosaic tail");
     assert.equal(

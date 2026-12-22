@@ -6,7 +6,7 @@ import {
   fmtTokenCell,
   fmtTokens
 } from "./format.js";
-import { buildPixelMosaicTail, resolvePixelToneForVendor } from "../visual-primitives.js";
+import { buildDotMatrixMeter, buildPixelMosaicTail, resolvePixelToneForVendor } from "../visual-primitives.js";
 
 export function createUsageRenderer({
   el,
@@ -149,6 +149,13 @@ export function createUsageRenderer({
                 max: 100,
                 value: rem,
                 "aria-labelledby": labelId
+              }),
+              buildDotMatrixMeter(doc, {
+                cols: 34,
+                rows: 2,
+                ratio: rem / 100,
+                tone: rem <= 15 ? "danger" : rem <= 35 ? "warn" : "ok",
+                className: "omt-dm-meter quota-dm-meter omt-tile-front"
               }),
               el("div", {
                 className: "quota-meta omt-tile-front",
