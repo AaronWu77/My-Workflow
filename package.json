@@ -1,6 +1,6 @@
 {
   "name": "my-workflow-plugin",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "description": "All-in-one Gemini × Codex workflow and multi-model runtime plugin for Google Antigravity.",
   "private": true,
   "type": "module",

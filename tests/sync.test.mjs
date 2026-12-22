@@ -351,7 +351,7 @@ test("collectSyncFiles excludes sensitive files, rejects stale UI bundles, and r
   const noticesText = Buffer.from(noticesFile.base64, "base64").toString("utf8");
   assert.ok(noticesText.includes("@lobehub/icons-static-svg@1.107.0"));
   assert.ok(noticesText.includes("Copyright (c) 2023 LobeHub"));
-  assert.equal(realPayload.version, "2.5.0");
+  assert.equal(realPayload.version, "2.5.1");
   assert.equal(realPayload.files.some((f) => f.path === "sidecars/workflow_panel/sidecar.json"), true);
   assert.equal(realPayload.files.some((f) => f.path === "sidecars/workflow_panel/main.mjs"), true);
   assert.equal(realPayload.files.some((f) => f.path === "sidecars/workflow_panel/server-core.mjs"), true);
@@ -843,14 +843,16 @@ test("applySyncBundle recovers interrupted swapping, activating, and committed t
     setupCodexModules(configDir);
 
     const pluginsDir = path.join(configDir, "plugins");
+    const txDir = path.join(configDir, ".my-workflow-tx");
     const liveDir = path.join(pluginsDir, "my-workflow");
     fs.mkdirSync(liveDir, { recursive: true });
+    fs.mkdirSync(txDir, { recursive: true });
     fs.writeFileSync(path.join(liveDir, "partial.txt"), "broken");
     fs.writeFileSync(path.join(configDir, "config.json"), '{"plugins":{"my-workflow":{"enabled":true}}}');
     fs.writeFileSync(path.join(configDir, ".config.json.deadbeef.tmp"), "stale");
-    fs.mkdirSync(path.join(pluginsDir, ".my-workflow.staging"), { recursive: true });
+    fs.mkdirSync(path.join(txDir, ".my-workflow.staging"), { recursive: true });
     fs.writeFileSync(
-      path.join(pluginsDir, ".my-workflow.tx.json"),
+      path.join(txDir, ".my-workflow.tx.json"),
       JSON.stringify({
         phase: "swapping",
         hadLive: false,
@@ -883,8 +885,9 @@ test("applySyncBundle recovers interrupted swapping, activating, and committed t
     setupCodexModules(configDir);
 
     const pluginsDir = path.join(configDir, "plugins");
+    const txDir = path.join(configDir, ".my-workflow-tx");
     const liveDir = path.join(pluginsDir, "my-workflow");
-    const backupDir = path.join(pluginsDir, ".my-workflow.backup");
+    const backupDir = path.join(txDir, ".my-workflow.backup");
     fs.mkdirSync(path.join(backupDir, "data"), { recursive: true });
     fs.writeFileSync(path.join(backupDir, "data", "settings.json"), '{"version":1,"updatedAt":"restored"}\n');
     fs.mkdirSync(liveDir, { recursive: true });
@@ -892,7 +895,7 @@ test("applySyncBundle recovers interrupted swapping, activating, and committed t
     const prevCfg = '{"plugins":{"other":{"enabled":true}}}\n';
     fs.writeFileSync(path.join(configDir, "config.json"), '{"plugins":{"my-workflow":{"enabled":true}}}');
     fs.writeFileSync(
-      path.join(pluginsDir, ".my-workflow.tx.json"),
+      path.join(txDir, ".my-workflow.tx.json"),
       JSON.stringify({
         phase,
         hadLive: true,
@@ -925,11 +928,13 @@ test("applySyncBundle recovers interrupted swapping, activating, and committed t
     setupCodexModules(configDir);
 
     const pluginsDir = path.join(configDir, "plugins");
+    const txDir = path.join(configDir, ".my-workflow-tx");
     const liveDir = path.join(pluginsDir, "my-workflow");
     fs.mkdirSync(path.join(liveDir, "data"), { recursive: true });
+    fs.mkdirSync(txDir, { recursive: true });
     fs.writeFileSync(path.join(liveDir, "data", "settings.json"), '{"version":1,"updatedAt":"never-moved"}\n');
     fs.writeFileSync(
-      path.join(pluginsDir, ".my-workflow.tx.json"),
+      path.join(txDir, ".my-workflow.tx.json"),
       JSON.stringify({
         phase: "swapping",
         hadLive: true,
@@ -939,7 +944,7 @@ test("applySyncBundle recovers interrupted swapping, activating, and committed t
         prevConfigRaw: null
       })
     );
-    fs.writeFileSync(path.join(pluginsDir, "..my-workflow.tx.json.dead.tmp"), "junk");
+    fs.writeFileSync(path.join(txDir, "..my-workflow.tx.json.dead.tmp"), "junk");
 
     const res = await applySyncBundle({
       payloadGzBase64: makeBundleBase64({ version: "0.4.5-pre" }),
@@ -952,7 +957,7 @@ test("applySyncBundle recovers interrupted swapping, activating, and committed t
     });
     assert.equal(res.ok, true);
     assert.equal(res.settingsAction, "preserved");
-    assert.equal(fs.existsSync(path.join(pluginsDir, "..my-workflow.tx.json.dead.tmp")), false);
+    assert.equal(fs.existsSync(path.join(txDir, "..my-workflow.tx.json.dead.tmp")), false);
     assert.equal(
       JSON.parse(fs.readFileSync(path.join(liveDir, "data", "settings.json"), "utf8")).updatedAt,
       "never-moved"
@@ -966,16 +971,17 @@ test("applySyncBundle recovers interrupted swapping, activating, and committed t
     setupCodexModules(configDir);
 
     const pluginsDir = path.join(configDir, "plugins");
+    const txDir = path.join(configDir, ".my-workflow-tx");
     const liveDir = path.join(pluginsDir, "my-workflow");
-    const backupDir = path.join(pluginsDir, ".my-workflow.backup");
-    const abandonedStaging = path.join(pluginsDir, ".my-workflow.staging");
+    const backupDir = path.join(txDir, ".my-workflow.backup");
+    const abandonedStaging = path.join(txDir, ".my-workflow.staging");
     fs.mkdirSync(path.join(liveDir, "data"), { recursive: true });
     fs.writeFileSync(path.join(liveDir, "data", "settings.json"), '{"version":1,"updatedAt":"keep-live"}\n');
     fs.mkdirSync(backupDir, { recursive: true });
     fs.writeFileSync(path.join(backupDir, "stale-backup.txt"), "old");
     fs.mkdirSync(abandonedStaging, { recursive: true });
     fs.writeFileSync(path.join(abandonedStaging, "stale-staging.txt"), "old-stage");
-    fs.writeFileSync(path.join(pluginsDir, ".my-workflow.tx.json"), JSON.stringify({ phase: "committed" }));
+    fs.writeFileSync(path.join(txDir, ".my-workflow.tx.json"), JSON.stringify({ phase: "committed" }));
 
     const res = await applySyncBundle({
       payloadGzBase64: makeBundleBase64({ version: "0.4.6" }),
@@ -988,7 +994,9 @@ test("applySyncBundle recovers interrupted swapping, activating, and committed t
     assert.equal(res.settingsAction, "preserved");
     assert.equal(fs.existsSync(abandonedStaging), false);
     assert.equal(fs.existsSync(backupDir), false);
-    assert.equal(fs.existsSync(path.join(pluginsDir, ".my-workflow.tx.json")), false);
+    assert.equal(fs.existsSync(path.join(txDir, ".my-workflow.tx.json")), false);
+    // pluginsDir never receives any transient .my-workflow.* staging/backup/tx/lock entries
+    assert.deepEqual(fs.readdirSync(pluginsDir).sort(), ["codex", "my-workflow"]);
   }
 });
 
@@ -2086,10 +2094,10 @@ test("v2.5.0 verifySidecarBundle enforces expectedVersion, panel.html version li
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   const lock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package-lock.json"), "utf8"));
   const plugin = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "plugin.json"), "utf8"));
-  assert.equal(pkg.version, "2.5.0");
-  assert.equal(lock.version, "2.5.0");
-  assert.equal(lock.packages[""].version, "2.5.0");
-  assert.equal(plugin.version, "2.5.0");
+  assert.equal(pkg.version, "2.5.1");
+  assert.equal(lock.version, "2.5.1");
+  assert.equal(lock.packages[""].version, "2.5.1");
+  assert.equal(plugin.version, "2.5.1");
 
   const validDir = makeTempDir("mw-v25-verify-");
   t.after(() => fs.rmSync(validDir, { recursive: true, force: true }));
@@ -2199,7 +2207,7 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
   const { PANEL_VERSION, createSidecarHandlers } = await import(
     pathToFileURL(path.join(REPO_ROOT, "sidecars", "workflow_panel", "server-core.mjs")).href
   );
-  assert.equal(PANEL_VERSION, "2.5.0");
+  assert.equal(PANEL_VERSION, "2.5.1");
 
   const brainRoot = makeTempDir("mw-v25-sc-brain-");
   const jobsRoot = makeTempDir("mw-v25-sc-jobs-");
@@ -2232,13 +2240,13 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
 
   const assertBaseHeaders = (res) => {
     assert.equal(res.headers["Cache-Control"], "no-store");
-    assert.equal(res.headers["X-My-Workflow-Version"], "2.5.0");
+    assert.equal(res.headers["X-My-Workflow-Version"], "2.5.1");
   };
 
   // No conversationId
   const emptyRes = handlers.handleSnapshot({});
   assert.equal(emptyRes.status, 200);
-  assert.equal(emptyRes.body.serverVersion, "2.5.0");
+  assert.equal(emptyRes.body.serverVersion, "2.5.1");
   assertBaseHeaders(emptyRes);
 
   // Weak/quoted ETag stripped + unchanged + notModified=1 -> 304 empty body
@@ -2249,7 +2257,7 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
     notModified: "1"
   });
   assert.equal(lastSnapArgs.etag, "abc123");
-  assert.equal(lastSnapArgs.versionTag, "2.5.0");
+  assert.equal(lastSnapArgs.versionTag, "2.5.1");
   assert.equal(notModRes.status, 304);
   assert.equal(notModRes.body, null);
   assert.equal(notModRes.headers.ETag, '"abc123"');
@@ -2263,7 +2271,7 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
   assert.equal(lastSnapArgs.etag, "abc123");
   assert.equal(compatRes.status, 200);
   assert.equal(compatRes.body.unchanged, true);
-  assert.equal(compatRes.body.serverVersion, "2.5.0");
+  assert.equal(compatRes.body.serverVersion, "2.5.1");
   assert.equal(compatRes.headers.ETag, '"abc123"');
   assertBaseHeaders(compatRes);
 
@@ -2589,7 +2597,7 @@ function createInstallablePluginFixture(
 
 test("shared collector supports checkFreshMtime toggle, includes installer/privacy scripts, and rejects symlinked dist", (t) => {
   const realBundle = buildPluginBundle(REPO_ROOT, { checkFreshMtime: false });
-  assert.equal(realBundle.version, "2.5.0");
+  assert.equal(realBundle.version, "2.5.1");
   const realPaths = new Set(realBundle.files.map((f) => f.path));
   assert.equal(realPaths.has("scripts/install.mjs"), true);
   assert.equal(realPaths.has("scripts/check-privacy.mjs"), true);
@@ -2954,8 +2962,10 @@ test("install.mjs independent install: newer source mtime, old file cleanup, dat
   assert.equal(reinstallRes.depsSource, "npm-ci");
 
   // Independent install --skip-npm with interrupted backup holding valid node_modules recovers under lock and ENABLES plugin!
-  const backupPluginDir = path.join(configDir, "plugins", ".my-workflow.backup");
-  const txPath = path.join(configDir, "plugins", ".my-workflow.tx.json");
+  const indepTxDir = path.join(configDir, ".my-workflow-tx");
+  fs.mkdirSync(indepTxDir, { recursive: true });
+  const backupPluginDir = path.join(indepTxDir, ".my-workflow.backup");
+  const txPath = path.join(indepTxDir, ".my-workflow.tx.json");
   fs.renameSync(liveDir, backupPluginDir);
   fs.mkdirSync(liveDir, { recursive: true });
   fs.writeFileSync(path.join(liveDir, "plugin.json"), JSON.stringify({ name: "my-workflow", version: "0.0.0-broken" }));
@@ -2980,6 +2990,8 @@ test("install.mjs independent install: newer source mtime, old file cleanup, dat
   assert.equal(skipRecovered.pluginEnabled, true);
   assert.equal(skipRecovered.depsSource, "live");
   assert.equal(JSON.parse(fs.readFileSync(cfgPath, "utf8")).plugins["my-workflow"].enabled, true);
+  // Staging/backup/locks stay in .my-workflow-tx/, never polluting plugins/
+  assert.deepEqual(fs.readdirSync(path.join(configDir, "plugins")), ["my-workflow"]);
 
   // Failing MCP handshake (wrong tool count) rolls back cleanly to prior live install and config.json
   const cfgBeforeFail = JSON.stringify({ plugins: { codex: { enabled: true }, "my-workflow": { enabled: false } } }, null, 2) + "\n";
@@ -2999,7 +3011,7 @@ test("install.mjs independent install: newer source mtime, old file cleanup, dat
   );
   assert.equal(JSON.parse(fs.readFileSync(path.join(liveDir, "plugin.json"), "utf8")).version, "2.4.9");
   assert.equal(fs.readFileSync(cfgPath, "utf8"), cfgBeforeFail);
-  assert.equal(fs.existsSync(path.join(configDir, "plugins", ".my-workflow.tx.json")), false);
+  assert.equal(fs.existsSync(path.join(configDir, ".my-workflow-tx", ".my-workflow.tx.json")), false);
 
   // Blank config.json is rejected without overwriting
   fs.writeFileSync(cfgPath, "   \n", "utf8");
@@ -3040,9 +3052,11 @@ test("install.mjs in-place npm_swap, rollback, mid-swap crash recovery, --skip-n
   );
   assert.equal(fs.readFileSync(path.join(liveDir, "node_modules", "prev-marker.txt"), "utf8"), "v-old");
   assert.equal(fs.readFileSync(cfgPath, "utf8"), origCfg);
-  assert.equal(fs.existsSync(path.join(pluginsDir, ".my-workflow.npm-staging")), false);
-  assert.equal(fs.existsSync(path.join(pluginsDir, ".my-workflow.npm-backup")), false);
-  assert.equal(fs.existsSync(path.join(pluginsDir, ".my-workflow.tx.json")), false);
+  const inplaceTxDir = path.join(configDir, ".my-workflow-tx");
+  assert.equal(fs.existsSync(path.join(inplaceTxDir, ".my-workflow.npm-staging")), false);
+  assert.equal(fs.existsSync(path.join(inplaceTxDir, ".my-workflow.npm-backup")), false);
+  assert.equal(fs.existsSync(path.join(inplaceTxDir, ".my-workflow.tx.json")), false);
+  assert.deepEqual(fs.readdirSync(pluginsDir), ["my-workflow"]);
 
   // 2. Successful in-place npm_swap stages, verifies, enables, and preserves sibling codex
   const swapOk = await runInstallCli(["install", "--config-dir", configDir, "--json"], {
@@ -3062,9 +3076,10 @@ test("install.mjs in-place npm_swap, rollback, mid-swap crash recovery, --skip-n
   // 2b. In-place install recovers an interrupted mid-swap npm_swap tx before proceeding
   {
     const liveModulesDir = path.join(liveDir, "node_modules");
-    const backupModulesDir = path.join(pluginsDir, ".my-workflow.npm-backup");
-    const stagingModulesDir = path.join(pluginsDir, ".my-workflow.npm-staging");
-    const txPath = path.join(pluginsDir, ".my-workflow.tx.json");
+    fs.mkdirSync(inplaceTxDir, { recursive: true });
+    const backupModulesDir = path.join(inplaceTxDir, ".my-workflow.npm-backup");
+    const stagingModulesDir = path.join(inplaceTxDir, ".my-workflow.npm-staging");
+    const txPath = path.join(inplaceTxDir, ".my-workflow.tx.json");
     fs.renameSync(liveModulesDir, backupModulesDir);
     fs.mkdirSync(liveModulesDir, { recursive: true });
     fs.writeFileSync(path.join(liveModulesDir, "marker.txt"), "half-swapped");
@@ -3147,9 +3162,10 @@ test("install.mjs in-place npm_swap, rollback, mid-swap crash recovery, --skip-n
 
   // 5. uninstall recovers interrupted npm_swap tx FIRST (restoring sibling plugin & backup node_modules) before disabling
   const liveModulesDir = path.join(liveDir, "node_modules");
-  const backupModulesDir = path.join(pluginsDir, ".my-workflow.npm-backup");
-  const stagingModulesDir = path.join(pluginsDir, ".my-workflow.npm-staging");
-  const txPath = path.join(pluginsDir, ".my-workflow.tx.json");
+  fs.mkdirSync(inplaceTxDir, { recursive: true });
+  const backupModulesDir = path.join(inplaceTxDir, ".my-workflow.npm-backup");
+  const stagingModulesDir = path.join(inplaceTxDir, ".my-workflow.npm-staging");
+  const txPath = path.join(inplaceTxDir, ".my-workflow.tx.json");
   fs.mkdirSync(liveModulesDir, { recursive: true });
   fs.writeFileSync(path.join(liveModulesDir, "marker.txt"), "corrupt-partial");
   fs.mkdirSync(backupModulesDir, { recursive: true });

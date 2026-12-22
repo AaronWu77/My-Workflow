@@ -55,7 +55,7 @@ import { buildWorkflowSummary, normalizeState } from "../scripts/lib/workflow-st
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SETTINGS_HTML_PATH = path.join(__dirname, "dist", "settings.html");
 export const SETTINGS_APP_URI = "ui://my-workflow/settings.html";
-export const SERVER_VERSION = "2.5.0";
+export const SERVER_VERSION = "2.5.1";
 
 const reviewPolicySchema = z.enum(REVIEW_POLICIES);
 const effortSchema = z.enum(["follow", "low", "medium", "high", "xhigh", "max"]);

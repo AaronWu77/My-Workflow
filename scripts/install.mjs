@@ -15,6 +15,7 @@ import {
   readConfigSnapshot,
   recoverInterruptedTransaction,
   resolveInitialExternalPaths,
+  resolvePluginTxPaths,
   rollbackNpmSwapTransaction,
   runMcpStdioHandshake,
   verifyLockedDeps,
@@ -164,25 +165,14 @@ function buildUpdatedConfig(configSnap, enabled) {
 }
 
 function resolveTxPaths(configDir) {
-  const pluginsDir = path.join(configDir, "plugins");
-  const livePluginDir = path.join(pluginsDir, PLUGIN_DIR_NAME);
-  return {
-    configDir,
-    pluginsDir,
-    livePluginDir,
-    configPath: path.join(configDir, "config.json"),
-    backupDir: path.join(pluginsDir, ".my-workflow.backup"),
-    extBackupDir: path.join(pluginsDir, ".my-workflow.ext-backup"),
-    txPath: path.join(pluginsDir, ".my-workflow.tx.json"),
-    npmStagingDir: path.join(pluginsDir, ".my-workflow.npm-staging"),
-    npmBackupDir: path.join(pluginsDir, ".my-workflow.npm-backup")
-  };
+  return resolvePluginTxPaths(configDir);
 }
 
 async function withCanonicalLocks(paths, fn) {
   fs.mkdirSync(paths.pluginsDir, { recursive: true });
+  fs.mkdirSync(paths.txDir, { recursive: true });
   const syncLock = await acquireLock({
-    dir: paths.pluginsDir,
+    dir: paths.txDir,
     lockName: ".my-workflow-sync.lock",
     timeoutMs: SYNC_LOCK_TIMEOUT_MS
   });
@@ -198,7 +188,7 @@ async function withCanonicalLocks(paths, fn) {
       timeoutMs: SYNC_LOCK_TIMEOUT_MS
     });
     dataGuardLock = await acquireLock({
-      dir: paths.pluginsDir,
+      dir: paths.txDir,
       lockName: `.${PLUGIN_DIR_NAME}-data.lock`,
       timeoutMs: SYNC_LOCK_TIMEOUT_MS
     });
@@ -368,7 +358,7 @@ async function runInPlaceInstall({ sourceRoot, paths, opts, deps }) {
   return withCanonicalLocks(paths, async (initialPaths) => {
     recoverInterruptedTransaction({
       configDir: paths.configDir,
-      pluginsDir: paths.pluginsDir,
+      txDir: paths.txDir,
       configPath: paths.configPath,
       livePluginDir: paths.livePluginDir,
       backupDir: paths.backupDir,
@@ -596,7 +586,7 @@ async function runUninstall({ sourceRoot, paths, opts }) {
   return withCanonicalLocks(paths, async () => {
     recoverInterruptedTransaction({
       configDir: paths.configDir,
-      pluginsDir: paths.pluginsDir,
+      txDir: paths.txDir,
       configPath: paths.configPath,
       livePluginDir: paths.livePluginDir,
       backupDir: paths.backupDir,

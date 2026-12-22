@@ -3,7 +3,7 @@
 **English** | [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v2.5.0-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v2.5.0)
+[![Release](https://img.shields.io/badge/release-v2.5.1-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v2.5.1)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981.svg)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-0284c7.svg)](https://nodejs.org/)
 

@@ -24,7 +24,7 @@ import {
   completeCancelAudit
 } from "../../scripts/lib/workflow-state.mjs";
 
-export const PANEL_VERSION = "2.5.0";
+export const PANEL_VERSION = "2.5.1";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_HTML_PATH = path.join(__dirname, "dist", "panel.html");

@@ -2,6 +2,13 @@
 
 All notable changes to **My Workflow** are documented here.
 
+## [2.5.1] - 2026-12-21
+
+### Fixed
+
+- **Isolate Transient Sync/Install Transactions Outside `plugins/`**: Moved all transient staging, backup, journal, and lock paths (`.my-workflow.staging`, `.my-workflow.backup`, `.my-workflow.ext-backup`, `.my-workflow.npm-staging`, `.my-workflow.npm-backup`, `.my-workflow.tx.json`, `.my-workflow-sync.lock`, `.my-workflow-data.lock`) out of `<configDir>/plugins/` into a sibling `<configDir>/.my-workflow-tx/` directory on the same filesystem via shared `resolvePluginTxPaths(configDir)`. This keeps `renameSync` atomic while preventing Antigravity's live `plugins/` watcher from scanning temporary staging/backup directories as duplicate ghost `My Workflow` sidebar entries.
+- **Process Detection Alignment**: Updated `detectRunningScriptPids` to also match moved/deleted backup CWDs inside `<configDir>/.my-workflow-tx/.my-workflow.backup*`.
+
 ## [2.5.0] - 2026-12-21
 
 ### Added

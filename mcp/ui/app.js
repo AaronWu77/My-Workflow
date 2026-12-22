@@ -2,7 +2,7 @@ import { renderMarkdownNodes } from "./markdown.js";
 
 /* global __MY_WORKFLOW_VERSION__ */
 export const CLIENT_VERSION =
-  typeof __MY_WORKFLOW_VERSION__ === "string" ? __MY_WORKFLOW_VERSION__ : "2.5.0";
+  typeof __MY_WORKFLOW_VERSION__ === "string" ? __MY_WORKFLOW_VERSION__ : "2.5.1";
 
 const POLL_INTERVAL_MS = 1500;
 const EMPTY_POLL_INTERVAL_MS = 2500;

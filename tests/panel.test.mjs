@@ -3591,10 +3591,10 @@ test("v2.0.0 canonical native families, model-capabilities, DSH efforts[], nulla
   fs.mkdirSync(brainRoot, { recursive: true });
 
   // Version bump across manifests
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8")).version, "2.5.0");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8")).version, "2.5.0");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).version, "2.5.0");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).packages[""].version, "2.5.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8")).version, "2.5.1");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8")).version, "2.5.1");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).version, "2.5.1");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).packages[""].version, "2.5.1");
 
   // Single canonical native families drive SWARM_PRESET_GROUPS / SWARM_PRESET_MODELS (7 groups: Helium, Hydrogen, Neon, Carbon, Opus 5.5, Sonnet 5.5, Orchestrator/fixed)
   assert.equal(SWARM_NATIVE_FAMILIES.length, 7);
@@ -3799,7 +3799,7 @@ test("v2.0.0 canonical native families, model-capabilities, DSH efforts[], nulla
   });
   await client.connect(transport);
   t.after(() => client.close());
-  assert.equal(client.getServerVersion()?.version, "2.5.0");
+  assert.equal(client.getServerVersion()?.version, "2.5.1");
 
   const toolList = await client.listTools();
   assert.equal(toolList.tools.length, 12);
@@ -4204,10 +4204,10 @@ test("v2.5.0 manifests and lockfile versions are all 2.5.0", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8"));
   const plugin = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8"));
   const lock = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8"));
-  assert.equal(pkg.version, "2.5.0");
-  assert.equal(plugin.version, "2.5.0");
-  assert.equal(lock.version, "2.5.0");
-  assert.equal(lock.packages?.[""]?.version, "2.5.0");
+  assert.equal(pkg.version, "2.5.1");
+  assert.equal(plugin.version, "2.5.1");
+  assert.equal(lock.version, "2.5.1");
+  assert.equal(lock.packages?.[""]?.version, "2.5.1");
 });
 
 test("v2.4.0 containment, missing-dir readState, legacy traversal block, junction alias rejection, and buildAgentDetail ctx-only", (t) => {
@@ -4609,13 +4609,13 @@ test("v2.4.0 sidecar server-core handlers and resolveSidecarAppDataDir (Windows 
     status: 200,
     headers: {
       "Cache-Control": "no-store",
-      "X-My-Workflow-Version": "2.5.0"
+      "X-My-Workflow-Version": "2.5.1"
     },
     body: {
       conversationId: null,
       hasWorkflow: false,
       reason: "no_conversation",
-      serverVersion: "2.5.0"
+      serverVersion: "2.5.1"
     }
   });
   assert.equal(handlers.handleSnapshot({ conversationId: "bad-id" }).status, 400);

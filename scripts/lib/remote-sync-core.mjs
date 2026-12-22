@@ -42,6 +42,26 @@ const STAGED_TEST_TIMEOUT_MS = 120000;
 const NPM_INSTALL_TIMEOUT_MS = 120000;
 const MCP_HANDSHAKE_TIMEOUT_MS = 15000;
 export const EXPECTED_MCP_TOOL_COUNT = 12;
+export const TX_DIR_NAME = ".my-workflow-tx";
+
+export function resolvePluginTxPaths(configDir) {
+  const pluginsDir = path.join(configDir, "plugins");
+  const txDir = path.join(configDir, TX_DIR_NAME);
+  const livePluginDir = path.join(pluginsDir, "my-workflow");
+  return {
+    configDir,
+    pluginsDir,
+    txDir,
+    livePluginDir,
+    configPath: path.join(configDir, "config.json"),
+    stagingDir: path.join(txDir, ".my-workflow.staging"),
+    backupDir: path.join(txDir, ".my-workflow.backup"),
+    extBackupDir: path.join(txDir, ".my-workflow.ext-backup"),
+    txPath: path.join(txDir, ".my-workflow.tx.json"),
+    npmStagingDir: path.join(txDir, ".my-workflow.npm-staging"),
+    npmBackupDir: path.join(txDir, ".my-workflow.npm-backup")
+  };
+}
 const EXPECTED_SIDECAR_ID = "my-workflow/workflow_panel";
 const EXPECTED_SIDECAR_ENTRYPOINT = "SIDECAR_UI_ENTRYPOINT_AUX_PANE";
 
@@ -454,7 +474,8 @@ export function rollbackNpmSwapTransaction({ txPath, tx }) {
 
 export function recoverInterruptedTransaction({
   configDir = null,
-  pluginsDir,
+  txDir = null,
+  pluginsDir = null,
   configPath = null,
   livePluginDir,
   backupDir,
@@ -463,17 +484,20 @@ export function recoverInterruptedTransaction({
   stagingPrefix = ".my-workflow.staging",
   txTmpRe = TX_TMP_RE
 }) {
+  const resolvedTxDir = txDir || pluginsDir;
   const isMainPluginTx = stagingPrefix === ".my-workflow.staging";
-  for (const name of fs.readdirSync(pluginsDir)) {
-    if (
-      name.startsWith(stagingPrefix) ||
-      (isMainPluginTx && name === ".my-workflow.npm-staging") ||
-      txTmpRe.test(name)
-    ) {
-      fs.rmSync(path.join(pluginsDir, name), { recursive: true, force: true });
+  if (resolvedTxDir && fs.existsSync(resolvedTxDir)) {
+    for (const name of fs.readdirSync(resolvedTxDir)) {
+      if (
+        name.startsWith(stagingPrefix) ||
+        (isMainPluginTx && name === ".my-workflow.npm-staging") ||
+        txTmpRe.test(name)
+      ) {
+        fs.rmSync(path.join(resolvedTxDir, name), { recursive: true, force: true });
+      }
     }
   }
-  if (configDir) {
+  if (configDir && fs.existsSync(configDir)) {
     for (const name of fs.readdirSync(configDir)) {
       if (CONFIG_TMP_RE.test(name)) {
         fs.rmSync(path.join(configDir, name), { force: true });
@@ -481,7 +505,7 @@ export function recoverInterruptedTransaction({
     }
   }
 
-  const defaultNpmBackupDir = path.join(pluginsDir, ".my-workflow.npm-backup");
+  const defaultNpmBackupDir = resolvedTxDir ? path.join(resolvedTxDir, ".my-workflow.npm-backup") : null;
   if (fs.existsSync(txPath)) {
     const tx = JSON.parse(fs.readFileSync(txPath, "utf8"));
     const kind = tx.kind || "plugin_swap";
@@ -519,7 +543,7 @@ export function recoverInterruptedTransaction({
   } else if (fs.existsSync(livePluginDir) && fs.existsSync(backupDir)) {
     fs.rmSync(backupDir, { recursive: true, force: true });
   }
-  if (isMainPluginTx && fs.existsSync(defaultNpmBackupDir)) {
+  if (isMainPluginTx && defaultNpmBackupDir && fs.existsSync(defaultNpmBackupDir)) {
     const liveModulesDir = path.join(livePluginDir, "node_modules");
     if (fs.existsSync(livePluginDir) && !fs.existsSync(liveModulesDir)) {
       fs.renameSync(defaultNpmBackupDir, liveModulesDir);
@@ -1345,13 +1369,17 @@ function detectRunningScriptPids(
   const expectedDir = p.dirname(targetPath);
   const normExpectedDirs = new Set([normalizeCompareDir(p, expectedDir)]);
   const pluginsDir = p.dirname(resolvedPluginDir);
-  const normPluginsDirs = new Set([normalizeCompareDir(p, pluginsDir)]);
+  const txDir = p.join(p.dirname(pluginsDir), TX_DIR_NAME);
+  const normBackupParents = new Set([normalizeCompareDir(p, pluginsDir), normalizeCompareDir(p, txDir)]);
   try {
     if (existsSyncFn(expectedDir)) {
       normExpectedDirs.add(normalizeCompareDir(p, realpathSyncFn(expectedDir)));
     }
     if (existsSyncFn(pluginsDir)) {
-      normPluginsDirs.add(normalizeCompareDir(p, realpathSyncFn(pluginsDir)));
+      normBackupParents.add(normalizeCompareDir(p, realpathSyncFn(pluginsDir)));
+    }
+    if (existsSyncFn(txDir)) {
+      normBackupParents.add(normalizeCompareDir(p, realpathSyncFn(txDir)));
     }
   } catch (err) {
     if (err?.code !== "ENOENT") {
@@ -1360,11 +1388,11 @@ function detectRunningScriptPids(
   }
   const relDirSegments = relSegments.slice(0, -1);
   const relSubSuffix = relDirSegments.length > 0 ? p.join(...relDirSegments) : "";
-  const backupCwdRes = [...normPluginsDirs].map((dir) => {
+  const backupCwdRes = [...normBackupParents].map((dir) => {
     const sep = p === path.posix ? "/" : p.sep;
     const suffixPattern = relSubSuffix ? `${escapeRegex(sep)}${escapeRegex(relSubSuffix)}` : "";
     return new RegExp(
-      `^${escapeRegex(dir)}${escapeRegex(sep)}\\.my-workflow\\.backup-[^${escapeRegex(sep)}]+${suffixPattern}$`
+      `^${escapeRegex(dir)}${escapeRegex(sep)}\\.my-workflow\\.backup(?:-[^${escapeRegex(sep)}]+)?${suffixPattern}$`
     );
   });
   const matchesExpectedCwd = (rawCwd) => {
@@ -1464,19 +1492,15 @@ export async function applySyncBundle({
   }
   const effectivePayloadGzBase64 = payloadGzBase64 ?? bundle?.payloadGzBase64;
   const configDir = resolveRemoteConfigDir(remoteConfigDir);
-  const pluginsDir = path.join(configDir, "plugins");
-  const livePluginDir = path.join(pluginsDir, "my-workflow");
-  const stagingDir = path.join(pluginsDir, ".my-workflow.staging");
-  const backupDir = path.join(pluginsDir, ".my-workflow.backup");
-  const extBackupDir = path.join(pluginsDir, ".my-workflow.ext-backup");
-  const txPath = path.join(pluginsDir, ".my-workflow.tx.json");
-  const configPath = path.join(configDir, "config.json");
+  const { pluginsDir, txDir, livePluginDir, stagingDir, backupDir, extBackupDir, txPath, configPath } =
+    resolvePluginTxPaths(configDir);
 
   const { acquireLock, releaseDirLockIfOwned } = await import(lockModuleUrl || "./file-lock.mjs");
   fs.mkdirSync(pluginsDir, { recursive: true });
+  fs.mkdirSync(txDir, { recursive: true });
 
   const syncLock = await acquireLock({
-    dir: pluginsDir,
+    dir: txDir,
     lockName: ".my-workflow-sync.lock",
     timeoutMs: SYNC_LOCK_TIMEOUT_MS
   });
@@ -1495,7 +1519,7 @@ export async function applySyncBundle({
       timeoutMs: SYNC_LOCK_TIMEOUT_MS
     });
     dataGuardLock = await acquireLock({
-      dir: pluginsDir,
+      dir: txDir,
       lockName: `.${path.basename(livePluginDir)}-data.lock`,
       timeoutMs: SYNC_LOCK_TIMEOUT_MS
     });
@@ -1510,7 +1534,7 @@ export async function applySyncBundle({
 
     recoverInterruptedTransaction({
       configDir,
-      pluginsDir,
+      txDir,
       configPath,
       livePluginDir,
       backupDir,
@@ -1824,7 +1848,10 @@ export async function applyLocalActivation({
 }) {
   const resolvedStaging = path.resolve(stagingDir);
   const resolvedLive = path.resolve(livePluginDir);
-  const resolvedTxRoot = path.resolve(txRoot || path.dirname(resolvedLive));
+  const liveParent = path.dirname(resolvedLive);
+  const defaultTxRoot =
+    path.basename(liveParent) === "plugins" ? path.join(path.dirname(liveParent), TX_DIR_NAME) : liveParent;
+  const resolvedTxRoot = path.resolve(txRoot || defaultTxRoot);
   const stagedCopyDir = path.join(resolvedTxRoot, ".my-workflow.local-staging");
   const backupDir = path.join(resolvedTxRoot, ".my-workflow.local-backup");
   const txPath = path.join(resolvedTxRoot, ".my-workflow.local.tx.json");
@@ -1848,7 +1875,7 @@ export async function applyLocalActivation({
   let settingsLock = null;
   try {
     recoverInterruptedTransaction({
-      pluginsDir: resolvedTxRoot,
+      txDir: resolvedTxRoot,
       livePluginDir: resolvedLive,
       backupDir,
       txPath,
