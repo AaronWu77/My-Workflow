@@ -1,8 +1,10 @@
-# Third-Party Notices
+# Third-Party Notices & Upstream Attributions
+
+## 1. Embedded Third-Party Open-Source Assets
 
 This project embeds offline vector icon paths from the following third-party open-source package.
 
-## `@lobehub/icons-static-svg@1.107.0`
+### `@lobehub/icons-static-svg@1.107.0`
 
 - **Repository**: `https://github.com/lobehub/lobe-icons`
 - **Package**: `@lobehub/icons-static-svg@1.107.0`
@@ -37,3 +39,25 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## 2. Upstream Architecture & Design Inspirations
+
+The following open-source repositories inspired My Workflow's Codex integration architecture, UI design language, and interaction patterns (all UI components and workflow orchestration code in this repository are independently implemented under the MIT License):
+
+1. **`vacuityv/codex-plugin-antigravity`** (MIT License)
+   - **Repository**: `https://github.com/vacuityv/codex-plugin-antigravity`
+   - **Contribution**: Upstream Antigravity Codex runner, slash commands, skills, and subagent integration architecture.
+2. **`openai/codex-plugin-cc`**
+   - **Repository**: `https://github.com/openai/codex-plugin-cc`
+   - **Contribution**: Original inspiration for integrating OpenAI Codex CLI into agentic coding hosts.
+3. **`trynewthin/oh-my-tab`**
+   - **Repository**: `https://github.com/trynewthin/oh-my-tab`
+   - **Contribution**: Visual design language inspiration for minimalist Dark/Light floating cards, 4 matched neutral palettes, Matte / Liquid Glass surfaces, electronic dot-matrix LED banners, and topographic contour backdrops.
+4. **`RMvdesi/obsidian-prism`**
+   - **Repository**: `https://github.com/RMvdesi/obsidian-prism`
+   - **Contribution**: Interaction and visual inspiration for optical reasoning-effort sliders (`Starfield` / `Claude` dither skins) and capsule selector ergonomics.
+5. **`deepseek-ai/deepseek-harness`**
+   - **Repository**: `https://github.com/deepseek-ai/deepseek-harness`
+   - **Contribution**: Interaction inspiration for per-model multi-select reasoning effort configuration.

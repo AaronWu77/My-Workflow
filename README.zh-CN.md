@@ -146,10 +146,21 @@ npm run check:privacy
 
 将 [`rules/AGENTS.local.md.example`](./rules/AGENTS.local.md.example) 复制为 `rules/AGENTS.local.md`（已被 Git 与远程同步排除），即可配置仅对本机生效的规则（例如在本地验证通过后自动执行 `npm run sync:remote`）。
 
+## 致谢与灵感来源
+
+衷心感谢以下开源项目在架构思路、交互体验、视觉风格与图标资产上为 **My Workflow** 带来的启发与支持（除 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) 中明确列出的 MIT 图标资产外，本仓库所有前端界面与工作流代码均为独立原创 MIT 实现）：
+
+- **[vacuityv/codex-plugin-antigravity](https://github.com/vacuityv/codex-plugin-antigravity)**（MIT）— 最早的 Antigravity Codex 运行时、命令、技能与子代理集成架构，也是 My Workflow 内置 Codex 执行能力的演进基础。
+- **[openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc)** — 将 OpenAI Codex CLI 接入 Agentic Coding Host 进行只读审查与任务委派的原始灵感来源。
+- **[trynewthin/oh-my-tab](https://github.com/trynewthin/oh-my-tab)** — 极简深/浅色卡片层次、4 套中性色板、Matte / Liquid Glass 材质、电子点阵 LED 标题与地形等高线背景的 UI 设计风格灵感来源。
+- **[RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)** — 思考强度光学滑块（`Starfield` / `Claude` 抖动流光皮肤）与胶囊槽交互的设计灵感来源。
+- **[deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)** — 单模型多选思考强度（DSH 风格勾选）配置交互的思路借鉴。
+- **[lobehub/lobe-icons](https://github.com/lobehub/lobe-icons)**（`@lobehub/icons-static-svg@1.107.0`，MIT）— 提供离线品牌矢量 SVG 图标（`gemini`、`claude`、`openai`、`deepseek`、`openrouter`）。
+
 ## 相关文档
 
 - [CHANGELOG.md](./CHANGELOG.md) — 发布日志与 v1.x / v2.x → v3.1 迁移说明
-- [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) — 上游 MIT 图标声明（`@lobehub/icons-static-svg@1.107.0`）
+- [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) — 第三方 MIT 资产声明与上游开源项目致谢
 - [SECURITY.md](./SECURITY.md) — 零密钥设计、权限控制与漏洞反馈
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — 开发流程、反防御性规则与隐私检查
 - [LICENSE](./LICENSE) — MIT 开源协议

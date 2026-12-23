@@ -146,10 +146,21 @@ Optionally override the remote config directory with `--remote-config-dir` or `M
 
 Copy [`rules/AGENTS.local.md.example`](./rules/AGENTS.local.md.example) to `rules/AGENTS.local.md` (gitignored and excluded from remote sync) to add host-specific rules such as running `npm run sync:remote` after local verification passes.
 
+## Acknowledgements & Open-Source Inspiration
+
+We gratefully acknowledge the following open-source projects whose ideas, architecture, design language, and assets inspired **My Workflow** (all UI and workflow runtime code in this repository is independently written under MIT unless noted in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)):
+
+- **[vacuityv/codex-plugin-antigravity](https://github.com/vacuityv/codex-plugin-antigravity)** *(MIT)* — Upstream Antigravity Codex runner, slash commands, skills, and subagent integration architecture that evolved into My Workflow's built-in Codex runtime.
+- **[openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc)** — Original inspiration for integrating OpenAI Codex CLI into agentic coding hosts for read-only reviews and delegated tasks.
+- **[trynewthin/oh-my-tab](https://github.com/trynewthin/oh-my-tab)** — Visual design inspiration for the minimalist Dark/Light surface hierarchy, 4 matched neutral palettes, Matte / Liquid Glass materials, electronic dot-matrix LED headers, and subtle topographic contour backdrop.
+- **[RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)** — Interaction and visual inspiration for the optical reasoning-effort sliders (`Starfield` / `Claude` dither skins) and capsule selector ergonomics.
+- **[deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)** — Interaction inspiration for per-model multi-select reasoning effort configuration.
+- **[lobehub/lobe-icons](https://github.com/lobehub/lobe-icons)** *(`@lobehub/icons-static-svg@1.107.0`, MIT)* — Offline vendor brand SVG icons (`gemini`, `claude`, `openai`, `deepseek`, `openrouter`).
+
 ## Documentation
 
 - [CHANGELOG.md](./CHANGELOG.md) — Release notes and v1.x / v2.x → v3.1 migration guide
-- [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) — Upstream MIT icon attribution (`@lobehub/icons-static-svg@1.107.0`)
+- [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) — Embedded third-party MIT notices & upstream project attributions
 - [SECURITY.md](./SECURITY.md) — Zero-secret design, permissions, and vulnerability reporting
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — Development workflow, anti-defensive rules, and privacy hygiene
 - [LICENSE](./LICENSE) — MIT License
