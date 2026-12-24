@@ -1,15 +1,14 @@
 /**
- * Pure clean-room MIT optical effort slider engine for My Workflow v2.3.0.
+ * Pure original MIT dot-matrix LED fader engine for My Workflow v3.1.
  *
- * Zero DOM dependencies and zero innerHTML: all math, hysteresis, damped
- * catch-up physics, dynamic color progression, deterministic stardust
- * particle layout, and 6-row pixel-dither canvas rendering live here so both
- * the browser UI and Node unit tests share one exact implementation.
+ * Zero DOM dependencies and zero Math.random: all slider math, 2/3 hysteresis,
+ * damped catch-up physics, canonical 5-vendor LED palettes, deterministic
+ * detent-to-column mapping, and 4-row rounded dot-matrix Canvas 2D rendering
+ * live here so both the browser UI and Node unit tests share one exact source.
  */
 
-export const SLIDER_TRACK_HEIGHT_PX = 28;
-export const SLIDER_KNOB_INSET_PX = 14;
-export const SLIDER_STAR_COUNT = 22;
+export const SLIDER_TRACK_HEIGHT_PX = 30;
+export const SLIDER_KNOB_INSET_PX = 10;
 export const SLIDER_DRAG_TAP_THRESHOLD_PX = 4;
 export const SLIDER_RISE_DURATION_MS = 260;
 export const SLIDER_MAX_GLOW_DURATION_MS = 460;
@@ -17,76 +16,101 @@ export const SLIDER_SNAP_EPS = 0.002;
 export const SLIDER_SETTLE_MIN_MS = 80;
 export const SLIDER_SETTLE_MAX_MS = 120;
 
-const GOLDEN_RATIO_CONJUGATE = 0.6180339887498949;
-const CLAUDE_MOSAIC_ROWS = 6;
+const MATRIX_ROWS = 4;
+const MATRIX_PAD_X = 8;
+const MATRIX_PAD_Y = 4;
+const MATRIX_GAP = 1.6;
+const PEAK_TRAIL_PX = 26;
 
-const FILL_START_LOW = [77, 147, 248]; // #4d93f8
-const FILL_START_HIGH = [91, 124, 248]; // #5b7cf8
-const FILL_MID_LOW = [77, 147, 248]; // #4d93f8
-const FILL_MID_MID = [124, 58, 237]; // #7c3aed
-const FILL_MID_HIGH = [147, 51, 234]; // #9333ea
-const FILL_END_LOW = [77, 147, 248]; // #4d93f8
-const FILL_END_MID = [147, 51, 234]; // #9333ea
-const FILL_END_HIGH = [76, 29, 149]; // #4c1d95
-
-// WCAG >= 4.5:1 label ramp against dark (#16181d) and light (#f6f7fb / #ffffff) surfaces.
-const VALUE_DARK_LOW = [96, 165, 250]; // #60a5fa
-const VALUE_DARK_MID = [157, 141, 248]; // #9d8df8
-const VALUE_DARK_HIGH = [192, 132, 252]; // #c084fc
-const VALUE_LIGHT_LOW = [29, 78, 216]; // #1d4ed8
-const VALUE_LIGHT_MID = [91, 33, 182]; // #5b21b6
-const VALUE_LIGHT_HIGH = [109, 40, 217]; // #6d28d9
-
-const GLOW_LOW = [77, 147, 248];
-const GLOW_HIGH = [147, 51, 234];
-
-const CLAUDE_PALETTE_DARK = [
-  [67, 56, 202], // #4338ca
-  [109, 40, 217], // #6d28d9
-  [147, 51, 234], // #9333ea
-  [192, 132, 252], // #c084fc
-  [243, 232, 255] // #f3e8ff
-];
-
-const CLAUDE_PALETTE_LIGHT = [
-  [99, 102, 241], // #6366f1
-  [124, 58, 237], // #7c3aed
-  [139, 92, 246], // #8b5cf6
-  [167, 139, 250], // #a78bfa
-  [237, 233, 254] // #ede9fe
-];
+// Canonical 5-vendor palettes; every `text` hex maintains WCAG AA (>= 4.5:1)
+// contrast against dark (#16181d) and light (#f6f7fb / #ffffff) popover surfaces.
+export const SLIDER_VENDOR_PALETTES = Object.freeze({
+  gemini: Object.freeze({
+    dark: Object.freeze({
+      main: "#6ea8fe",
+      bright: "#b8d6ff",
+      dim: "#263a5e",
+      glow: "rgba(110, 168, 254, 0.34)",
+      text: "#7aa8fb"
+    }),
+    light: Object.freeze({
+      main: "#2563eb",
+      bright: "#1d4ed8",
+      dim: "#c7dafc",
+      glow: "rgba(37, 99, 235, 0.22)",
+      text: "#1d4ed8"
+    })
+  }),
+  claude: Object.freeze({
+    dark: Object.freeze({
+      main: "#ee9766",
+      bright: "#ffd2b5",
+      dim: "#563628",
+      glow: "rgba(238, 151, 102, 0.34)",
+      text: "#f2a376"
+    }),
+    light: Object.freeze({
+      main: "#c85a22",
+      bright: "#9a3412",
+      dim: "#f2d3be",
+      glow: "rgba(200, 90, 34, 0.22)",
+      text: "#b44510"
+    })
+  }),
+  openai: Object.freeze({
+    dark: Object.freeze({
+      main: "#4ade80",
+      bright: "#bbf7d0",
+      dim: "#214937",
+      glow: "rgba(74, 222, 128, 0.34)",
+      text: "#4ade80"
+    }),
+    light: Object.freeze({
+      main: "#059669",
+      bright: "#047857",
+      dim: "#bce6d4",
+      glow: "rgba(5, 150, 105, 0.22)",
+      text: "#047857"
+    })
+  }),
+  deepseek: Object.freeze({
+    dark: Object.freeze({
+      main: "#8b9afc",
+      bright: "#ccd3ff",
+      dim: "#2b3864",
+      glow: "rgba(139, 154, 252, 0.30)",
+      text: "#93a1fb"
+    }),
+    light: Object.freeze({
+      main: "#4f46e5",
+      bright: "#4338ca",
+      dim: "#ccd2f7",
+      glow: "rgba(79, 70, 229, 0.20)",
+      text: "#4338ca"
+    })
+  }),
+  custom: Object.freeze({
+    dark: Object.freeze({
+      main: "#a78bfa",
+      bright: "#ddd6fe",
+      dim: "#3b2d63",
+      glow: "rgba(167, 139, 250, 0.32)",
+      text: "#c4b5fd"
+    }),
+    light: Object.freeze({
+      main: "#7c3aed",
+      bright: "#6d28d9",
+      dim: "#ddd6fe",
+      glow: "rgba(124, 58, 237, 0.20)",
+      text: "#6d28d9"
+    })
+  })
+});
 
 export function clamp01(value) {
   if (value <= 0) return 0;
   if (value >= 1) return 1;
   return value;
-}
-
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-function lerpRgb(a, b, t) {
-  return [
-    Math.round(lerp(a[0], b[0], t)),
-    Math.round(lerp(a[1], b[1], t)),
-    Math.round(lerp(a[2], b[2], t))
-  ];
-}
-
-function lerpRgb3(low, mid, high, t) {
-  const c = clamp01(t);
-  if (c <= 0.5) return lerpRgb(low, mid, c * 2);
-  return lerpRgb(mid, high, (c - 0.5) * 2);
-}
-
-function rgbToHex(rgb) {
-  const toHex = (n) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, "0");
-  return `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}`;
-}
-
-function rgbaCss(rgb, alpha) {
-  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha.toFixed(3)})`;
 }
 
 function hash2d(x, y) {
@@ -96,9 +120,19 @@ function hash2d(x, y) {
   return (n >>> 0) / 4294967296;
 }
 
-/** Resolve dual-skin mode strictly from vendor icon key. */
-export function resolveSliderSkin(iconKey) {
-  return iconKey === "claude" ? "claude" : "starfield";
+/** Resolve canonical 5-vendor slider palette key from vendor icon key. */
+export function resolveSliderVendor(iconKey) {
+  if (iconKey === "gemini" || iconKey === "orchestrator") return "gemini";
+  if (iconKey === "claude") return "claude";
+  if (iconKey === "openai") return "openai";
+  if (iconKey === "deepseek") return "deepseek";
+  return "custom";
+}
+
+/** Return dark or light LED palette tokens for the canonical vendor key. */
+export function getSliderVendorPalette(vendor, isDark) {
+  const entry = SLIDER_VENDOR_PALETTES[vendor];
+  return isDark ? entry.dark : entry.light;
 }
 
 /** Discrete detent ratio; single-step locks to exact center (0.5). */
@@ -123,7 +157,7 @@ export function ratioFromTrackX(clientX, rectLeft, rectWidth, insetPx = SLIDER_K
   return clamp01((clientX - rectLeft - insetPx) / usable);
 }
 
-/** Pixel center anchor matching CSS `calc(14px + (100% - 28px) * ratio)`. */
+/** Pixel center anchor matching CSS `calc(10px + (100% - 20px) * ratio)`. */
 export function knobTranslateXPx(visualRatio, trackWidth, insetPx = SLIDER_KNOB_INSET_PX) {
   return insetPx + Math.max(0, trackWidth - insetPx * 2) * clamp01(visualRatio);
 }
@@ -183,136 +217,112 @@ export function stepCatchupMotion(
   return { value: next, done: false };
 }
 
-/** Derive energy, starfield opacity, and active flags from continuous visual ratio. */
+/** Derive energy ratio and active LED flag from continuous visual ratio. */
 export function effortVisualState(visualRatio, isSingleStep = false) {
   const r = isSingleStep ? 0.5 : clamp01(visualRatio);
   const energy = r <= 0 ? 0 : Math.pow(r, 0.9);
-  const energyActive = r > 0.01 ? 1 : 0;
-  const starOpacity = r <= 0.02 ? 0 : clamp01(0.28 + 0.72 * r);
-  return { ratio: r, energy, energyActive, starOpacity };
+  const energyActive = isSingleStep || r > 0.01 ? 1 : 0;
+  return { ratio: r, energy, energyActive };
 }
 
-/** Sky-blue (#4d93f8) -> violet (#9333ea) -> deep indigo (#4c1d95) effort fill gradient. */
-export function computeEffortFillGradient(visualRatio) {
-  const r = clamp01(visualRatio);
-  const startHex = rgbToHex(lerpRgb(FILL_START_LOW, FILL_START_HIGH, r));
-  const midHex = rgbToHex(lerpRgb3(FILL_MID_LOW, FILL_MID_MID, FILL_MID_HIGH, r));
-  const endHex = rgbToHex(lerpRgb3(FILL_END_LOW, FILL_END_MID, FILL_END_HIGH, r));
-  return `linear-gradient(90deg, ${startHex} 0%, ${midHex} 56%, ${endHex} 100%)`;
-}
-
-/** WCAG >= 4.5:1 right-side effort label color plus matching halo glow color. */
-export function computeEffortValueStyle(visualRatio, isDark) {
-  const r = clamp01(visualRatio);
-  const color = rgbToHex(
-    isDark
-      ? lerpRgb3(VALUE_DARK_LOW, VALUE_DARK_MID, VALUE_DARK_HIGH, r)
-      : lerpRgb3(VALUE_LIGHT_LOW, VALUE_LIGHT_MID, VALUE_LIGHT_HIGH, r)
-  );
-  const glowColor = rgbaCss(lerpRgb(GLOW_LOW, GLOW_HIGH, r), isDark ? 0.36 + 0.2 * r : 0.26 + 0.16 * r);
-  return { color, glowColor };
-}
-
-/** Deterministic golden-ratio stardust particle specifications (zero Math.random). */
-export function buildStarfieldSpecs(count = SLIDER_STAR_COUNT) {
-  const specs = [];
-  for (let i = 0; i < count; i += 1) {
-    const fracTop = ((i * GOLDEN_RATIO_CONJUGATE) + 0.17) % 1;
-    const fracDur = ((i * 0.38196601125) + 0.23) % 1;
-    const fracDelay = ((i * 0.75487766624) + 0.11) % 1;
-    const fracBright = ((i * 0.56984029099) + 0.09) % 1;
-    specs.push({
-      index: i,
-      topPct: Number((12 + fracTop * 76).toFixed(2)),
-      baseDurationSec: Number((3.8 + fracDur * 2.8).toFixed(3)),
-      delayFrac: Number((-fracDelay).toFixed(4)),
-      brightness: Number((0.45 + fracBright * 0.55).toFixed(3)),
-      activationThreshold: Number((i / count).toFixed(4))
-    });
-  }
-  return specs;
-}
-
-/** Compute per-particle visibility, drift duration, phase delay, and brightness for current ratio. */
-export function computeStarRuntimeStyle(spec, visualRatio) {
-  const r = clamp01(visualRatio);
-  const visible = r > 0.02 && spec.activationThreshold <= Math.min(1, 0.18 + r * 0.92);
-  const speedFactor = 0.65 + r * 1.15;
-  const durationSec = Number((spec.baseDurationSec / speedFactor).toFixed(3));
-  const delaySec = Number((spec.delayFrac * durationSec).toFixed(3));
-  const brightness = Number((spec.brightness * (0.6 + 0.4 * r)).toFixed(3));
-  return { visible, durationSec, delaySec, brightness };
+/** Vendor-matched WCAG >= 4.5:1 label color plus matching halo glow color. */
+export function computeEffortValueStyle(vendor, isDark) {
+  const palette = getSliderVendorPalette(vendor, isDark);
+  return { color: palette.text, glowColor: palette.glow };
 }
 
 /**
- * Paint one frame of the clean-room 6-row pixel-dither lavender/violet mosaic
- * onto the Claude effort canvas. Expects a CSS-pixel-scaled Canvas 2D context.
+ * Compute symmetric 4-row dot-matrix grid geometry and deterministic
+ * nearest-column detent indices for any track size and step count.
  */
-export function paintClaudeDitherFrame(
-  ctx,
-  { width, height, fillWidth, energy, flowTime, isDark, reducedMotion }
-) {
-  ctx.clearRect(0, 0, width, height);
-  if (width <= 0 || height <= 0 || fillWidth <= 0) return;
-
-  const clampedFill = Math.min(width, Math.max(0, fillWidth));
-  const e = clamp01(energy);
-  const t = reducedMotion ? 0 : flowTime;
-  const speed = 0.8 + e * 1.4;
-  const palette = isDark ? CLAUDE_PALETTE_DARK : CLAUDE_PALETTE_LIGHT;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 0, clampedFill, height);
-  ctx.clip();
-
-  const baseGrad = ctx.createLinearGradient(0, 0, Math.max(1, clampedFill), 0);
-  if (isDark) {
-    baseGrad.addColorStop(0, "rgba(30, 27, 75, 0.96)");
-    baseGrad.addColorStop(0.55, "rgba(76, 29, 149, 0.94)");
-    baseGrad.addColorStop(1, "rgba(109, 40, 217, 0.96)");
-  } else {
-    baseGrad.addColorStop(0, "rgba(224, 231, 255, 0.98)");
-    baseGrad.addColorStop(0.55, "rgba(221, 214, 254, 0.98)");
-    baseGrad.addColorStop(1, "rgba(196, 181, 253, 0.98)");
-  }
-  ctx.fillStyle = baseGrad;
-  ctx.fillRect(0, 0, clampedFill, height);
-
-  const stride = height / CLAUDE_MOSAIC_ROWS;
-  const tile = Math.max(2, stride - 1);
-  const cols = Math.ceil(clampedFill / stride) + 1;
-
-  for (let row = 0; row < CLAUDE_MOSAIC_ROWS; row += 1) {
-    const y = row * stride + 0.5;
-    for (let col = 0; col < cols; col += 1) {
-      const x = col * stride + 0.5;
-      if (x >= clampedFill) continue;
-
-      const h = hash2d(col, row);
-      const u = clamp01(x / Math.max(1, width));
-      const waveA = 0.5 + 0.5 * Math.sin(col * 0.42 - t * (1.8 * speed) + row * 0.55);
-      const waveB = 0.5 + 0.5 * Math.sin(col * 0.19 - t * (0.95 * speed) - row * 0.92 + 1.7);
-      const intensity = clamp01(
-        0.22 + 0.34 * u + 0.3 * waveA + 0.2 * waveB - 0.16 * (1 - e) + (h - 0.5) * 0.24
-      );
-
-      if (intensity < 0.28 + (1 - e) * 0.12 && h < 0.45) continue;
-
-      const stopIdx = Math.min(palette.length - 1, Math.floor(intensity * palette.length));
-      const edgeBoost = x + stride >= clampedFill - 6 ? 0.14 : 0;
-      const alpha = Math.min(1, (isDark ? 0.42 : 0.48) + intensity * 0.52 + edgeBoost);
-      ctx.fillStyle = rgbaCss(palette[stopIdx], alpha);
-      ctx.fillRect(x, y, tile, tile);
+export function computeDotMatrixLayout(width, height, detentCount, isSingleStep = false) {
+  const rows = MATRIX_ROWS;
+  const gap = MATRIX_GAP;
+  const cell = Math.max(2, (height - MATRIX_PAD_Y * 2 - (rows - 1) * gap) / rows);
+  const pitch = cell + gap;
+  const cols = Math.max(1, Math.floor((width - MATRIX_PAD_X * 2 + gap) / pitch));
+  const gridW = cols * cell + (cols - 1) * gap;
+  const gridH = rows * cell + (rows - 1) * gap;
+  const startX = (width - gridW) / 2;
+  const startY = (height - gridH) / 2;
+  const usableW = Math.max(0, width - SLIDER_KNOB_INSET_PX * 2);
+  const count = Math.max(1, Math.round(detentCount));
+  const detentXs =
+    isSingleStep || count <= 1
+      ? [width / 2]
+      : Array.from({ length: count }, (_, i) => SLIDER_KNOB_INSET_PX + usableW * (i / (count - 1)));
+  const seen = new Set();
+  const detentCols = [];
+  for (let i = 0; i < detentXs.length; i += 1) {
+    const col = Math.max(
+      0,
+      Math.min(cols - 1, Math.floor((detentXs[i] - startX - cell / 2) / pitch + 0.5 - 1e-9))
+    );
+    if (!seen.has(col)) {
+      seen.add(col);
+      detentCols.push(col);
     }
   }
+  return { rows, cols, cell, gap, pitch, startX, startY, gridW, detentXs, detentCols };
+}
 
-  const edgeWidth = Math.min(18, clampedFill);
-  const bloom = ctx.createLinearGradient(clampedFill - edgeWidth, 0, clampedFill, 0);
-  bloom.addColorStop(0, "rgba(255, 255, 255, 0)");
-  bloom.addColorStop(1, isDark ? "rgba(243, 232, 255, 0.28)" : "rgba(255, 255, 255, 0.42)");
-  ctx.fillStyle = bloom;
-  ctx.fillRect(clampedFill - edgeWidth, 0, edgeWidth, height);
+/**
+ * Paint one deterministic frame of the 4-row rounded dot-matrix LED fader
+ * onto a CSS-pixel-scaled Canvas 2D context. Always isolates each rounded cell
+ * with `beginPath()` so subpaths never accumulate across colors or frames.
+ */
+export function paintDotMatrixSliderFrame(
+  ctx,
+  { width, height, ratio, detentCount, isSingleStep = false, vendor, isDark = true }
+) {
+  ctx.clearRect(0, 0, width, height);
+  if (width <= 0 || height <= 0) return;
 
-  ctx.restore();
+  const layout = computeDotMatrixLayout(width, height, detentCount, isSingleStep);
+  const { rows, cols, cell, pitch, startX, startY, detentCols } = layout;
+  const detentSet = new Set(detentCols);
+  const palette = getSliderVendorPalette(vendor, isDark);
+  const r = isSingleStep ? 0.5 : clamp01(ratio);
+  const isLitActive = isSingleStep || r > 0.01;
+  const knobX = knobTranslateXPx(r, width, SLIDER_KNOB_INSET_PX);
+  const unlitColor = isDark ? "rgba(255, 255, 255, 0.085)" : "rgba(15, 23, 42, 0.085)";
+  const tickColor = isDark ? "rgba(255, 255, 255, 0.24)" : "rgba(15, 23, 42, 0.24)";
+  const radius = Math.min(1.1, cell * 0.25);
+  const useRoundRect = typeof ctx.roundRect === "function";
+  const travel = Math.max(1, knobX - startX);
+
+  for (let row = 0; row < rows; row += 1) {
+    const y = startY + row * pitch;
+    const rowEdge = row === 0 || row === rows - 1 ? 0.88 : 1;
+    for (let col = 0; col < cols; col += 1) {
+      const x = startX + col * pitch;
+      const cx = x + cell / 2;
+      let fill;
+      if (isLitActive && cx <= knobX) {
+        const h = hash2d(col, row);
+        const dist = knobX - cx;
+        if (dist < PEAK_TRAIL_PX) {
+          const peakFactor = (1 - dist / PEAK_TRAIL_PX) * rowEdge;
+          fill = peakFactor > 0.38 || (h > 0.62 && rowEdge === 1) ? palette.bright : palette.main;
+        } else {
+          const fade = clamp01(1 - (dist - PEAK_TRAIL_PX) / travel);
+          const dissolve = fade * rowEdge + (h - 0.5) * 0.42;
+          fill = dissolve > 0.46 ? palette.main : palette.dim;
+        }
+      } else if (detentSet.has(col) && (row === 1 || row === 2)) {
+        fill = tickColor;
+      } else {
+        fill = unlitColor;
+      }
+
+      ctx.fillStyle = fill;
+      if (useRoundRect) {
+        ctx.beginPath();
+        ctx.roundRect(x, y, cell, cell, radius);
+        ctx.fill();
+      } else {
+        ctx.fillRect(x, y, cell, cell);
+      }
+    }
+  }
 }

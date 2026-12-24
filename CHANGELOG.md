@@ -2,6 +2,21 @@
 
 All notable changes to **My Workflow** are documented here.
 
+## [3.2] - 2026-12-24
+
+### Added
+
+- **Original Dot-Matrix LED Effort Fader (`mcp/ui/settings/slider-engine.js`, `picker.js`, `settings.css`)**: Replaced the legacy dual-skin Prism slider (`Starfield` / `Claude` dither + circular ball thumb) with My Workflow's original 4-row rounded dot-matrix LED fader with 5 canonical vendor accent palettes (`gemini`, `claude`, `openai`, `deepseek`, `custom`, all meeting WCAG AA `>= 4.5:1` contrast), deterministic pixel-dissolve trail, `16×24px` 3-LED vertical hardware fader thumb, zero idle rAF loop, bounded 1-shot layout retry, Canvas 2D `contextlost`/`contextrestored` recovery, and borderless `forced-colors` system-color fallback.
+
+### Fixed
+
+- **Right Sidecar Narrow-Width Topbar Alignment (`mcp/ui/app.js`, `mcp/ui/styles.css`)**: Kept `.topbar-meta-row` strictly single-row (`flex-wrap: nowrap`) across `280px`–`600px+` with uniform `28px` control heights, an `84px` readable floor for `.archive-select`, an independent `.topbar-archive-bar` row for `返回当前轮次`, and unpaired backtick cleanup in `cleanTaskDisplayTitle`.
+- **Right Sidecar Capsule Tab Bar Wrapping (`mcp/ui/app.js`, `mcp/ui/styles.css`)**: Prevented `.tabbar` (`成员与模型动态` / `当前计划` / `审核记录`) from wrapping into a 2-row oval balloon in narrow sidecars by switching `.tabbar` to `flex-wrap: nowrap`, adding `.tab-label` ellipsis truncation, and placing the `@container (max-width: 360px)` tab-density override after base `.tab-btn` rules.
+
+### Changed
+
+- **Release bumped to `v3.2`** (`3.2.0` package SemVer across `package.json`, `package-lock.json`, `plugin.json`, `mcp/server.mjs`, `sidecars/workflow_panel/server-core.mjs`, `mcp/ui/app.js`, and `mcp/ui/settings.js`).
+
 ## [3.1] - 2026-12-22
 
 ### Added

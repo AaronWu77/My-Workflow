@@ -3591,10 +3591,10 @@ test("v2.0.0 canonical native families, model-capabilities, DSH efforts[], nulla
   fs.mkdirSync(brainRoot, { recursive: true });
 
   // Version bump across manifests
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8")).version, "3.1.0");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8")).version, "3.1.0");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).version, "3.1.0");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).packages[""].version, "3.1.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8")).version, "3.2.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8")).version, "3.2.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).version, "3.2.0");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8")).packages[""].version, "3.2.0");
 
   // Single canonical native families drive SWARM_PRESET_GROUPS / SWARM_PRESET_MODELS (7 groups: Helium, Hydrogen, Neon, Carbon, Opus 5.5, Sonnet 5.5, Orchestrator/fixed)
   assert.equal(SWARM_NATIVE_FAMILIES.length, 7);
@@ -3799,7 +3799,7 @@ test("v2.0.0 canonical native families, model-capabilities, DSH efforts[], nulla
   });
   await client.connect(transport);
   t.after(() => client.close());
-  assert.equal(client.getServerVersion()?.version, "3.1.0");
+  assert.equal(client.getServerVersion()?.version, "3.2.0");
 
   const toolList = await client.listTools();
   assert.equal(toolList.tools.length, 14);
@@ -4200,14 +4200,14 @@ test("v2.1.0 .gitattributes, severity rubric, UNINSPECTED_REVIEW 4-state commit 
   }
 });
 
-test("v3.1.0 manifests and lockfile versions are all 3.1.0", () => {
+test("v3.2.0 manifests and lockfile versions are all 3.2.0", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8"));
   const plugin = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8"));
   const lock = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package-lock.json"), "utf8"));
-  assert.equal(pkg.version, "3.1.0");
-  assert.equal(plugin.version, "3.1.0");
-  assert.equal(lock.version, "3.1.0");
-  assert.equal(lock.packages?.[""]?.version, "3.1.0");
+  assert.equal(pkg.version, "3.2.0");
+  assert.equal(plugin.version, "3.2.0");
+  assert.equal(lock.version, "3.2.0");
+  assert.equal(lock.packages?.[""]?.version, "3.2.0");
 });
 
 test("v2.4.0 containment, missing-dir readState, legacy traversal block, junction alias rejection, and buildAgentDetail ctx-only", (t) => {
@@ -4609,14 +4609,14 @@ test("v2.4.0 sidecar server-core handlers and resolveSidecarAppDataDir (Windows 
     status: 200,
     headers: {
       "Cache-Control": "no-store",
-      "X-My-Workflow-Version": "3.1.0"
+      "X-My-Workflow-Version": "3.2.0"
     },
     body: {
       conversationId: null,
       hasWorkflow: false,
       reason: "no_conversation",
       appearance: DEFAULT_WORKFLOW_SETTINGS.appearance,
-      serverVersion: "3.1.0"
+      serverVersion: "3.2.0"
     }
   });
   assert.equal(handlers.handleSnapshot({ conversationId: "bad-id" }).status, 400);
@@ -6371,7 +6371,7 @@ test("v3.0.0 appearance settings, Sidecar ETag invalidation across all 4 snapsho
   const reset = await saveWorkflowSettings({ resetToDefaults: true }, ctx);
   assert.deepEqual(reset.appearance, { surfaceMaterial: "matte", backgroundEffect: "none", palette: "slate" });
 
-  // 3. 14-tool MCP handshake (version 3.1.0) & new app-only tools workflow_app_update / workflow_app_storage
+  // 3. 14-tool MCP handshake (version 3.2.0) & new app-only tools workflow_app_update / workflow_app_storage
   const client = new Client({ name: "v30-mcp-test", version: "1.0.0" });
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -6388,7 +6388,7 @@ test("v3.0.0 appearance settings, Sidecar ETag invalidation across all 4 snapsho
   });
   await client.connect(transport);
   t.after(() => client.close());
-  assert.equal(client.getServerVersion()?.version, "3.1.0");
+  assert.equal(client.getServerVersion()?.version, "3.2.0");
 
   const listed = await client.listTools();
   assert.equal(listed.tools.length, 14);

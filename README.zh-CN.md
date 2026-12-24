@@ -11,7 +11,7 @@
 [English](./README.md) · **简体中文**
 
 [![CI](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v3.1-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v3.1)
+[![Release](https://img.shields.io/badge/release-v3.2-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v3.2)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981.svg)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-0284c7.svg)](https://nodejs.org/)
 
@@ -193,10 +193,10 @@ npm test
 npm run check:privacy
 ```
 
-**从 v1.x / v2.x 升级到 v3.1：**
+**从 v1.x / v2.x 升级到 v3.2：**
 - 从 `v1.x` 升级前，请先停止仍在运行的旧版 `my-workflow` MCP 与执行进程。
 - 升级后首次启动会自动迁移旧版 `providers.json` 与 `settings.json`，不会改动 `credentials.json`。
-- 升级完成后重启 Antigravity，即可加载 `v3.1` 服务端与侧边面板。完整变更日志见 [CHANGELOG.md](./CHANGELOG.md)。
+- 升级完成后重启 Antigravity，即可加载 `v3.2` 服务端与侧边面板。完整变更日志见 [CHANGELOG.md](./CHANGELOG.md)。
 
 </details>
 
@@ -207,7 +207,7 @@ npm run check:privacy
 - **[vacuityv/codex-plugin-antigravity](https://github.com/vacuityv/codex-plugin-antigravity)**（MIT）— 最早的 Antigravity Codex 运行时、技能与子代理集成架构，也是 My Workflow 内置 Codex 执行能力的演进基础。
 - **[openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc)** — 将 OpenAI Codex CLI 接入 Agentic Coding Host 进行只读审查与任务委派的原始灵感来源。
 - **[trynewthin/oh-my-tab](https://github.com/trynewthin/oh-my-tab)** — 极简深浅色表面层次、中性色板、Matte / Liquid Glass 材质、电子点阵 LED 标题与地形等高线背景的 UI 设计灵感来源。
-- **[RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)** — 思考强度光学滑块与胶囊选择器交互的设计灵感来源。
+- **[RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)** — 早期弹出菜单与胶囊选择器交互体验的设计灵感来源（当前推理等级控件为 My Workflow 原创点阵 LED 推子）。
 - **[deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)** — 单模型多选推理强度配置交互的思路启发。
 - **[lobehub/lobe-icons](https://github.com/lobehub/lobe-icons)**（`@lobehub/icons-static-svg@1.107.0`，MIT）— 提供离线品牌矢量 SVG 图标（`gemini`、`claude`、`openai`、`deepseek`、`openrouter`）。
 

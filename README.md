@@ -11,7 +11,7 @@ Clarify before coding · Multi-round adversarial plan & code reviews · Native `
 **English** · [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v3.1-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v3.1)
+[![Release](https://img.shields.io/badge/release-v3.2-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v3.2)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981.svg)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-0284c7.svg)](https://nodejs.org/)
 
@@ -193,10 +193,10 @@ npm test
 npm run check:privacy
 ```
 
-**Upgrading from v1.x / v2.x to v3.1:**
+**Upgrading from v1.x / v2.x to v3.2:**
 - If upgrading from `v1.x`, stop any running `v1.x` `my-workflow` MCP or runner processes before upgrading.
 - On first launch after upgrading, existing `providers.json` and `settings.json` are migrated automatically without modifying `credentials.json`.
-- Restart Antigravity after upgrading so the `v3.1` MCP server and Sidecar load cleanly. See [CHANGELOG.md](./CHANGELOG.md) for full release notes.
+- Restart Antigravity after upgrading so the `v3.2` MCP server and Sidecar load cleanly. See [CHANGELOG.md](./CHANGELOG.md) for full release notes.
 
 </details>
 
@@ -207,7 +207,7 @@ We gratefully acknowledge the open-source projects whose ideas, architecture, de
 - **[vacuityv/codex-plugin-antigravity](https://github.com/vacuityv/codex-plugin-antigravity)** *(MIT)* — Upstream Antigravity Codex runner, skills, and subagent integration architecture that evolved into My Workflow's built-in Codex runtime.
 - **[openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc)** — Original inspiration for integrating OpenAI Codex CLI into agentic coding hosts for read-only reviews and delegated tasks.
 - **[trynewthin/oh-my-tab](https://github.com/trynewthin/oh-my-tab)** — Visual design inspiration for the minimalist Dark/Light surface hierarchy, neutral palettes, Matte & Liquid Glass materials, dot-matrix LED headers, and subtle topographic contour backdrop.
-- **[RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)** — Interaction and visual inspiration for the optical reasoning-effort sliders and capsule selector ergonomics.
+- **[RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)** — Interaction inspiration for earlier popover and capsule selector ergonomics (the current reasoning-effort control is My Workflow's original dot-matrix LED fader).
 - **[deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)** — Interaction inspiration for configuring multiple reasoning effort levels per model on a single row.
 - **[lobehub/lobe-icons](https://github.com/lobehub/lobe-icons)** *(`@lobehub/icons-static-svg@1.107.0`, MIT)* — Offline vendor brand SVG icons (`gemini`, `claude`, `openai`, `deepseek`, `openrouter`).
 

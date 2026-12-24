@@ -36,19 +36,18 @@ import { renderVendorIcon, resolveVendorIconKey } from "../mcp/ui/settings/icons
 import { renderModelPickerPopover } from "../mcp/ui/settings/picker.js";
 import {
   SLIDER_KNOB_INSET_PX,
-  SLIDER_STAR_COUNT,
   SLIDER_TRACK_HEIGHT_PX,
-  buildStarfieldSpecs,
-  computeEffortFillGradient,
+  SLIDER_VENDOR_PALETTES,
+  computeDotMatrixLayout,
   computeEffortValueStyle,
-  computeStarRuntimeStyle,
   effortVisualState,
+  getSliderVendorPalette,
   hysteresisIndex,
   indexFromRatio,
   knobTranslateXPx,
-  paintClaudeDitherFrame,
+  paintDotMatrixSliderFrame,
   ratioFromIndex,
-  resolveSliderSkin,
+  resolveSliderVendor,
   stepCatchupMotion
 } from "../mcp/ui/settings/slider-engine.js";
 
@@ -1362,6 +1361,12 @@ function createMockDocument() {
     addEventListener(type, fn) {
       if (!this._listeners.has(type)) this._listeners.set(type, []);
       this._listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const list = this._listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
     }
     dispatchEvent(ev) {
       const event = typeof ev === "string" ? { type: ev } : ev;
@@ -4769,7 +4774,7 @@ test("v2.2.0 icons.js: unique Gemini gradient IDs, MIT brand colors/paths, aria-
   }
 });
 
-test("v2.3.0 cross-engine 28px dual-skin capsule slider: geometry CSS tokens, single-step 0.5 centering, detent alignment, oklab, reduced-motion, and light/dark contrast", async () => {
+test("v3.1 cross-engine 30px dot-matrix LED fader: borderless CSS geometry, forced-colors fallback, single-step 0.5 centering, detent alignment, oklab, and light/dark tokens", async () => {
   const css = fs.readFileSync(path.join(rootDir, "mcp", "ui", "settings.css"), "utf8");
   assert.match(css, /--c-accent:\s*#6d28d9;/);
   assert.match(css, /--c-effort-text:\s*var\(--c-accent\);/);
@@ -4783,18 +4788,45 @@ test("v2.3.0 cross-engine 28px dual-skin capsule slider: geometry CSS tokens, si
   assert.match(css, /\[popover\]\.model-picker-popover\s*\{[\s\S]*width:\s*min\(368px,\s*calc\(100vw - 24px\)\);/);
   assert.match(
     css,
-    /\.effort-capsule-wrap\s*\{[\s\S]*--slider-visual-ratio:\s*var\(--slider-ratio\);[\s\S]*--slider-fill-stop:\s*calc\(14px \+ \(100% - 28px\) \* var\(--slider-visual-ratio\)\);[\s\S]*block-size:\s*28px;/
+    /\.effort-capsule-wrap\s*\{[\s\S]*--slider-visual-ratio:\s*var\(--slider-ratio\);[\s\S]*--slider-fill-stop:\s*calc\(10px \+ \(100% - 20px\) \* var\(--slider-visual-ratio\)\);[\s\S]*border:\s*0;[\s\S]*box-sizing:\s*border-box;[\s\S]*block-size:\s*30px;[\s\S]*box-shadow:\s*[\s\S]*inset 0 0 0 1px/
   );
-  assert.match(css, /\.effort-capsule-fill,[\s\S]*inline-size:\s*var\(--slider-fill-stop\);/);
   assert.match(css, /\.effort-capsule-wrap\.is-single-step\s*\{[\s\S]*--slider-ratio:\s*0\.5;[\s\S]*--slider-visual-ratio:\s*0\.5;/);
-  assert.match(css, /\.effort-capsule-wrap\[data-slider-skin="claude"\]\s+\.effort-capsule-knob\s*\{[\s\S]*inline-size:\s*24px;[\s\S]*block-size:\s*30px;/);
-  assert.match(css, /\.effort-claude-canvas\s*\{[\s\S]*inline-size:\s*100%;[\s\S]*block-size:\s*100%;/);
-  assert.match(css, /input\[type="range"\]\.effort-range-slider\s*\{[\s\S]*block-size:\s*28px;[\s\S]*box-sizing:\s*border-box;[\s\S]*padding-inline:\s*0;/);
+  assert.match(css, /\.effort-pixel-canvas\s*\{[\s\S]*inline-size:\s*100%;[\s\S]*block-size:\s*100%;/);
+  assert.match(css, /\.effort-capsule-wrap\[data-canvas-ready="1"\]\s+\.effort-capsule-dots\s*\{[\s\S]*opacity:\s*0;/);
+  assert.match(css, /\.effort-capsule-knob\s*\{[\s\S]*inline-size:\s*16px;[\s\S]*block-size:\s*24px;[\s\S]*margin-inline-start:\s*-8px;[\s\S]*margin-block-start:\s*-12px;/);
+  assert.match(css, /\.effort-knob-led\s*\{[\s\S]*inline-size:\s*4px;[\s\S]*block-size:\s*4px;/);
+  assert.match(css, /input\[type="range"\]\.effort-range-slider\s*\{[\s\S]*--slider-track-size:\s*30px;[\s\S]*--slider-thumb-inline:\s*20px;[\s\S]*--slider-thumb-block:\s*24px;[\s\S]*block-size:\s*30px;[\s\S]*box-sizing:\s*border-box;[\s\S]*padding-inline:\s*0;/);
   assert.match(css, /::-webkit-slider-runnable-track\s*\{[\s\S]*padding:\s*0;/);
   assert.match(css, /::-moz-range-track\s*\{[\s\S]*padding:\s*0;/);
   assert.equal(/\.picker-slider-ticks?\b/.test(css), false, "redundant tick CSS must be removed");
   assert.equal(/::-webkit-slider-[a-z-]+,\s*[^{]*::-moz-range-/.test(css), false);
   assert.equal(/::(?:webkit-slider|moz-range)-[a-z-]+::(?:before|after)/.test(css), false);
+
+  // Deleted Prism classes must not linger in CSS
+  for (const stale of [
+    "\\.effort-capsule-fill\\b",
+    "\\.effort-capsule-energy\\b",
+    "\\.effort-capsule-stars\\b",
+    "\\.effort-star\\b",
+    "\\.effort-capsule-sweep\\b",
+    "\\.effort-claude-canvas\\b",
+    "\\.effort-knob-notch\\b",
+    "data-slider-skin"
+  ]) {
+    assert.equal(new RegExp(stale).test(css), false, `stale Prism selector must be removed: ${stale}`);
+  }
+
+  // Explicit @media (forced-colors: active) borderless fallback with system colors
+  const forcedBlock = css.match(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*)\}\s*$/)?.[1] || "";
+  assert.ok(forcedBlock, "CSS must define @media (forced-colors: active) block");
+  assert.match(forcedBlock, /\.effort-pixel-canvas\s*\{\s*display:\s*none;/);
+  assert.match(forcedBlock, /\.effort-capsule-wrap\[data-canvas-ready="1"\]\s+\.effort-capsule-dots\s*\{\s*opacity:\s*1;/);
+  assert.match(forcedBlock, /\.effort-capsule-wrap[\s\S]*border:\s*0;[\s\S]*outline:\s*1px solid CanvasText;[\s\S]*outline-offset:\s*-1px;[\s\S]*box-shadow:\s*none;[\s\S]*background:\s*Canvas;/);
+  assert.match(forcedBlock, /\.effort-capsule-dot\s*\{[\s\S]*CanvasText/);
+  assert.match(forcedBlock, /\.effort-capsule-dot\.is-filled\s*\{[\s\S]*Highlight/);
+  assert.match(forcedBlock, /\.effort-capsule-knob[\s\S]*ButtonFace[\s\S]*ButtonText/);
+  assert.match(forcedBlock, /\.effort-knob-led[\s\S]*Highlight/);
+  assert.match(forcedBlock, /effort-range-slider:focus-visible\s*\{[\s\S]*2px solid Highlight;/);
 
   // Verify single-step slider renders .is-single-step and 50% detent dot
   const doc = createMockDocument();
@@ -4840,10 +4872,10 @@ test("v2.3.0 cross-engine 28px dual-skin capsule slider: geometry CSS tokens, si
   assert.equal(dots.length, 1);
   assert.equal(dots[0].style.getPropertyValue("left"), "50%");
 
-  // Multi-step Step 3 slider dots align at 14px and 100%-14px
+  // Multi-step Step 3 slider dots align at 10px and 100%-10px
   const planDots = rootEl.querySelector("#cc-picker-plan").querySelectorAll(".effort-capsule-dot");
-  assert.equal(planDots[0].style.getPropertyValue("left"), "calc(14px + (100% - 28px) * 0)");
-  assert.equal(planDots.at(-1).style.getPropertyValue("left"), "calc(14px + (100% - 28px) * 1)");
+  assert.equal(planDots[0].style.getPropertyValue("left"), "calc(10px + (100% - 20px) * 0)");
+  assert.equal(planDots.at(-1).style.getPropertyValue("left"), "calc(10px + (100% - 20px) * 1)");
   renderFn.dispose();
   ctrl.dispose();
 });
@@ -5129,7 +5161,9 @@ test("v2.2.0 R1 inline effort labels match effective inherited review effort and
 
   const mockApp = {
     async callServerTool(req) {
-      if (req.name === "workflow_app_get_settings") return { structuredContent: structuredClone(payload) };
+      if (req.name === "workflow_app_get_settings" || req.name === "workflow_app_save_settings") {
+        return { structuredContent: structuredClone(payload) };
+      }
       return { structuredContent: {} };
     }
   };
@@ -5148,30 +5182,126 @@ test("v2.2.0 R1 inline effort labels match effective inherited review effort and
   ctrl.dispose();
 });
 
-// ---------- v2.3.0 Dual-Skin 28px Optical Slider & Settings Lifecycle Tests ----------
+// ---------- v3.1 Original Dot-Matrix LED Fader & Settings Lifecycle Tests ----------
 
-test("v2.3.0 slider-engine pure math: 2/3 non-overlapping hysteresis, catch-up convergence, 22 golden-ratio stars, sky-blue->violet gradient, WCAG contrast, and Claude pixel-dither canvas", () => {
-  assert.equal(SLIDER_TRACK_HEIGHT_PX, 28);
-  assert.equal(SLIDER_KNOB_INSET_PX, 14);
-  assert.equal(SLIDER_STAR_COUNT, 22);
-  assert.equal(resolveSliderSkin("claude"), "claude");
-  assert.equal(resolveSliderSkin("gemini"), "starfield");
-  assert.equal(resolveSliderSkin("openai"), "starfield");
+function hexLuminance(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+function contrastRatio(hexA, hexB) {
+  const l1 = hexLuminance(hexA);
+  const l2 = hexLuminance(hexB);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function makePathAwareCanvasCtx() {
+  let clears = 0;
+  let subpathsSinceBeginPath = 0;
+  let lastBeginPathActive = false;
+  let beginPathCount = 0;
+  let roundRectCount = 0;
+  let fillCount = 0;
+  let fillRectCount = 0;
+  const fills = [];
+  const ctx = {
+    fillStyle: "",
+    setTransform() {},
+    clearRect() {
+      clears += 1;
+    },
+    beginPath() {
+      beginPathCount += 1;
+      subpathsSinceBeginPath = 0;
+      lastBeginPathActive = true;
+    },
+    roundRect(x, y, w, h, r) {
+      assert.equal(lastBeginPathActive, true, "roundRect() must follow beginPath()");
+      roundRectCount += 1;
+      subpathsSinceBeginPath += 1;
+      ctx._lastRect = { x, y, w, h, r };
+    },
+    fill() {
+      assert.equal(subpathsSinceBeginPath, 1, "each rounded cell must isolate exactly 1 subpath per fill()");
+      fillCount += 1;
+      fills.push({ ...ctx._lastRect, fillStyle: ctx.fillStyle, method: "roundRect" });
+      lastBeginPathActive = false;
+    },
+    fillRect(x, y, w, h) {
+      fillRectCount += 1;
+      fills.push({ x, y, w, h, r: 0, fillStyle: ctx.fillStyle, method: "fillRect" });
+    }
+  };
+  return {
+    ctx,
+    getClears: () => clears,
+    getCounts: () => ({ beginPathCount, roundRectCount, fillCount, fillRectCount }),
+    getFills: () => fills,
+    resetFills: () => {
+      fills.length = 0;
+      beginPathCount = 0;
+      roundRectCount = 0;
+      fillCount = 0;
+      fillRectCount = 0;
+    }
+  };
+}
+
+test("v3.1 slider-engine pure math: 5-vendor WCAG contrast, 2/3 hysteresis, path-isolated roundRect, and detent tick counts at 320px/328px", () => {
+  assert.equal(SLIDER_TRACK_HEIGHT_PX, 30);
+  assert.equal(SLIDER_KNOB_INSET_PX, 10);
+
+  // Canonical 5-vendor mapping (zero unreachable antigravity branch)
+  assert.deepEqual(Object.keys(SLIDER_VENDOR_PALETTES).sort(), [
+    "claude",
+    "custom",
+    "deepseek",
+    "gemini",
+    "openai"
+  ]);
+  assert.equal(resolveSliderVendor("gemini"), "gemini");
+  assert.equal(resolveSliderVendor("orchestrator"), "gemini");
+  assert.equal(resolveSliderVendor("claude"), "claude");
+  assert.equal(resolveSliderVendor("openai"), "openai");
+  assert.equal(resolveSliderVendor("deepseek"), "deepseek");
+  for (const fallbackKey of ["openrouter", "custom", "follow", "warn", "", null]) {
+    assert.equal(resolveSliderVendor(fallbackKey), "custom");
+  }
+  assert.throws(() => getSliderVendorPalette("bogus", true), TypeError, "invalid internal vendor key must fail fast");
+
+  // Every canonical vendor text color meets WCAG AA >= 4.5:1 on both dark (#16181d) and light (#f6f7fb)
+  for (const vendor of Object.keys(SLIDER_VENDOR_PALETTES)) {
+    const darkPal = getSliderVendorPalette(vendor, true);
+    const lightPal = getSliderVendorPalette(vendor, false);
+    assert.ok(contrastRatio(darkPal.text, "#16181d") >= 4.5, `${vendor} dark text must meet 4.5:1`);
+    assert.ok(contrastRatio(lightPal.text, "#f6f7fb") >= 4.5, `${vendor} light text must meet 4.5:1`);
+    assert.deepEqual(computeEffortValueStyle(vendor, true), { color: darkPal.text, glowColor: darkPal.glow });
+    assert.deepEqual(computeEffortValueStyle(vendor, false), { color: lightPal.text, glowColor: lightPal.glow });
+  }
 
   assert.equal(ratioFromIndex(0, 1), 0.5);
   assert.equal(ratioFromIndex(2, 5), 0.5);
   assert.equal(indexFromRatio(0.49, 3), 1);
-  assert.equal(knobTranslateXPx(0, 300), 14);
+  assert.equal(knobTranslateXPx(0, 300), 10);
   assert.equal(knobTranslateXPx(0.5, 300), 150);
-  assert.equal(knobTranslateXPx(1, 300), 286);
+  assert.equal(knobTranslateXPx(1, 300), 290);
 
-  // Non-overlapping Schmitt trigger hysteresis for count=3 (step=0.5):
-  // Deadband between (0 + 1/3)*0.5 = 0.1667 and (0 + 2/3)*0.5 = 0.3333
+  // effortVisualState active flags
+  assert.deepEqual(effortVisualState(0, false), { ratio: 0, energy: 0, energyActive: 0 });
+  assert.equal(effortVisualState(0.5, false).energyActive, 1);
+  assert.equal(effortVisualState(0, true).energyActive, 1);
+
+  // Non-overlapping Schmitt trigger hysteresis for count=3 (step=0.5)
   assert.equal(hysteresisIndex(0, 0.25, 3), 0);
   assert.equal(hysteresisIndex(1, 0.25, 3), 1);
   assert.equal(hysteresisIndex(0, 0.34, 3), 1);
   assert.equal(hysteresisIndex(1, 0.16, 3), 0);
-  // Multi-detent jump in single step
   assert.equal(hysteresisIndex(0, 0.99, 5), 4);
   assert.equal(hysteresisIndex(4, 0.01, 5), 0);
 
@@ -5189,70 +5319,119 @@ test("v2.3.0 slider-engine pure math: 2/3 non-overlapping hysteresis, catch-up c
   assert.equal(done, true);
   assert.equal(cur, 1);
 
-  // Dynamic fill & starfield specs (zero pink #ec4899)
-  for (const r of [0, 0.35, 0.7, 1]) {
-    const grad = computeEffortFillGradient(r);
-    assert.equal(/#ec4899/i.test(grad), false);
-    assert.match(grad, /^linear-gradient\(90deg,/);
-    const vis = effortVisualState(r, false);
-    assert.ok(vis.energy >= 0 && vis.energy <= 1);
-    const darkVal = computeEffortValueStyle(r, true);
-    const lightVal = computeEffortValueStyle(r, false);
-    assert.match(darkVal.color, /^#[0-9a-f]{6}$/);
-    assert.match(lightVal.color, /^#[0-9a-f]{6}$/);
-  }
+  // Path-isolated roundRect + fill across colors & 2 consecutive frames on same context
+  const rec = makePathAwareCanvasCtx();
+  const layout328 = computeDotMatrixLayout(328, 30, 6, false);
+  const expectedCells328 = layout328.rows * layout328.cols;
+  paintDotMatrixSliderFrame(rec.ctx, {
+    width: 328,
+    height: 30,
+    ratio: 0.65,
+    detentCount: 6,
+    isSingleStep: false,
+    vendor: "claude",
+    isDark: true
+  });
+  const frame1 = rec.getFills().slice();
+  assert.equal(frame1.length, expectedCells328);
+  assert.deepEqual(rec.getCounts(), {
+    beginPathCount: expectedCells328,
+    roundRectCount: expectedCells328,
+    fillCount: expectedCells328,
+    fillRectCount: 0
+  });
+  assert.ok(new Set(frame1.map((f) => f.fillStyle)).size >= 4, "frame must mix bright/main/dim/unlit/tick colors");
 
-  const specs = buildStarfieldSpecs();
-  assert.equal(specs.length, 22);
-  const visibleAtZero = specs.filter((s) => computeStarRuntimeStyle(s, 0).visible).length;
-  const visibleAtFull = specs.filter((s) => computeStarRuntimeStyle(s, 1).visible).length;
-  assert.equal(visibleAtZero, 0);
-  assert.equal(visibleAtFull, 22);
+  rec.resetFills();
+  paintDotMatrixSliderFrame(rec.ctx, {
+    width: 328,
+    height: 30,
+    ratio: 0.65,
+    detentCount: 6,
+    isSingleStep: false,
+    vendor: "claude",
+    isDark: true
+  });
+  assert.equal(rec.getClears(), 2);
+  assert.deepEqual(rec.getCounts(), {
+    beginPathCount: expectedCells328,
+    roundRectCount: expectedCells328,
+    fillCount: expectedCells328,
+    fillRectCount: 0
+  });
+  assert.deepEqual(rec.getFills(), frame1, "2nd frame on same context must be deterministic and leak-free");
 
-  // Clean-room Claude pixel-dither canvas painting in dark, light, and reducedMotion modes
-  for (const [isDark, reducedMotion] of [
-    [true, false],
-    [false, false],
-    [true, true]
-  ]) {
-    let fillRectCount = 0;
-    let clipCount = 0;
-    const fakeCtx = {
-      clearRect() {},
-      save() {},
-      restore() {},
-      beginPath() {},
-      rect() {},
-      clip() {
-        clipCount += 1;
-      },
-      createLinearGradient() {
-        return { addColorStop() {} };
-      },
-      fillRect() {
-        fillRectCount += 1;
+  // Fallback fillRect works when roundRect is absent
+  let fallbackRects = 0;
+  paintDotMatrixSliderFrame(
+    { clearRect() {}, fillRect() { fallbackRects += 1; }, fillStyle: "" },
+    { width: 320, height: 30, ratio: 0.5, detentCount: 4, isSingleStep: false, vendor: "gemini", isDark: false }
+  );
+  assert.ok(fallbackRects >= 200);
+
+  // Deterministic detent-to-column mapping & unlit tick counts at 320px and 328px for 4-step and 6-step
+  for (const width of [320, 328]) {
+    for (const detentCount of [4, 6]) {
+      const layout = computeDotMatrixLayout(width, 30, detentCount, false);
+      const expectedCols = layout.detentXs.map((dx) =>
+        Math.max(0, Math.min(layout.cols - 1, Math.floor((dx - layout.startX - layout.cell / 2) / layout.pitch + 0.5 - 1e-9)))
+      );
+      assert.deepEqual(layout.detentCols, expectedCols, `w=${width} d=${detentCount} detentCols must match exact nearest columns`);
+
+      for (const isDark of [true, false]) {
+        const unlitColor = isDark ? "rgba(255, 255, 255, 0.085)" : "rgba(15, 23, 42, 0.085)";
+        const tickColor = isDark ? "rgba(255, 255, 255, 0.24)" : "rgba(15, 23, 42, 0.24)";
+        for (const ratio of [0, 0.5, 1]) {
+          const rMock = makePathAwareCanvasCtx();
+          paintDotMatrixSliderFrame(rMock.ctx, {
+            width,
+            height: 30,
+            ratio,
+            detentCount,
+            isSingleStep: false,
+            vendor: "openai",
+            isDark
+          });
+          const allFills = rMock.getFills();
+          const tickFills = allFills.filter((f) => f.fillStyle === tickColor);
+          if (ratio === 0) {
+            assert.equal(tickFills.length, detentCount * 2, `w=${width} d=${detentCount} r=0 must paint all unlit ticks`);
+            const tickCols = [...new Set(tickFills.map((f) => Math.round((f.x - layout.startX) / layout.pitch)))].sort((a, b) => a - b);
+            assert.deepEqual(tickCols, expectedCols, `w=${width} d=${detentCount} r=0 ticks must land on exact nearest columns`);
+          } else if (ratio === 1) {
+            assert.equal(tickFills.length, 0, `w=${width} d=${detentCount} r=1 must paint 0 unlit ticks`);
+            const neutralCount = allFills.filter((f) => f.fillStyle === unlitColor).length;
+            assert.equal(neutralCount, 0, `w=${width} d=${detentCount} r=1 must illuminate every cell with zero neutral cells`);
+          } else {
+            const knobX = knobTranslateXPx(ratio, width, SLIDER_KNOB_INSET_PX);
+            const expectedUnlitCols = expectedCols.filter(
+              (col) => layout.startX + col * layout.pitch + layout.cell / 2 > knobX
+            );
+            assert.equal(
+              tickFills.length,
+              expectedUnlitCols.length * 2,
+              `w=${width} d=${detentCount} r=0.5 must paint only remaining unlit ticks`
+            );
+            const tickCols = [...new Set(tickFills.map((f) => Math.round((f.x - layout.startX) / layout.pitch)))].sort((a, b) => a - b);
+            assert.deepEqual(tickCols, expectedUnlitCols, `w=${width} d=${detentCount} r=0.5 ticks must land on exact unlit columns`);
+          }
+        }
       }
-    };
-    paintClaudeDitherFrame(fakeCtx, {
-      width: 300,
-      height: 28,
-      fillWidth: 220,
-      energy: 0.85,
-      flowTime: 1.25,
-      isDark,
-      reducedMotion
-    });
-    assert.equal(clipCount, 1);
-    assert.ok(fillRectCount > 20, "Claude pixel-dither must paint base wash, mosaic tiles, and edge bloom");
+    }
   }
 });
 
-test("v2.3.0 dual-skin auto-switching (Starfield vs Claude), stage accent classes, and direct toggle Claude canvas activation", async () => {
+test("v3.1 unified dot-matrix canvas, 3-LED knob, zero idle rAF, bounded 1-shot layout retry, and contextlost/contextrestored recovery", async () => {
   const doc = createMockDocument();
+  doc.documentElement = doc.createElement("html");
   const rootEl = doc.createElement("div");
   let rafSeq = 0;
   const rafCallbacks = new Map();
-  let canvasPaints = 0;
+  let clearRectCount = 0;
+  const resizeListeners = new Set();
+  const themeObservers = new Set();
+  let rectWidth = 320;
+  let rectHeight = 30;
 
   doc.defaultView = {
     devicePixelRatio: 2,
@@ -5264,6 +5443,28 @@ test("v2.3.0 dual-skin auto-switching (Starfield vs Claude), stage accent classe
     cancelAnimationFrame(id) {
       rafCallbacks.delete(id);
     },
+    ResizeObserver: class {
+      constructor(cb) {
+        this._cb = cb;
+      }
+      observe() {
+        resizeListeners.add(this._cb);
+      }
+      disconnect() {
+        resizeListeners.delete(this._cb);
+      }
+    },
+    MutationObserver: class {
+      constructor(cb) {
+        this._cb = cb;
+      }
+      observe() {
+        themeObservers.add(this._cb);
+      }
+      disconnect() {
+        themeObservers.delete(this._cb);
+      }
+    },
     matchMedia(q) {
       return {
         matches: q.includes("dark"),
@@ -5273,33 +5474,41 @@ test("v2.3.0 dual-skin auto-switching (Starfield vs Claude), stage accent classe
     }
   };
 
-  // Patch createElement so canvas gets a mock 2D context and wrap gets a positive rect
   const origCreate = doc.createElement.bind(doc);
   doc.createElement = (tag) => {
     const node = origCreate(tag);
     if (tag === "canvas") {
       node.getContext = () => ({
         setTransform() {},
-        clearRect() {},
-        save() {},
-        restore() {},
-        beginPath() {},
-        rect() {},
-        clip() {},
-        createLinearGradient() {
-          return { addColorStop() {} };
+        clearRect() {
+          clearRectCount += 1;
         },
-        fillRect() {
-          canvasPaints += 1;
-        }
+        beginPath() {},
+        roundRect() {},
+        fill() {},
+        fillRect() {}
       });
     } else if (tag === "div") {
-      node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 320, height: 28 });
+      node.getBoundingClientRect = () => ({ left: 0, top: 0, width: rectWidth, height: rectHeight });
     }
     return node;
   };
 
   let payload = makeRichSettingsPayload({ workerModel: "claude-opus-5-5-high" });
+  payload.codexCatalog.providers.push({
+    id: "my-relay",
+    label: "My Relay",
+    aliases: [],
+    auth: "api_key",
+    engine: "native_http_chat",
+    baseUrl: "https://relay.example.test/v1",
+    wireApi: "chat",
+    keyConfigured: true,
+    maskedKey: "sk-••••test",
+    models: [
+      { id: "custom-thinker", alias: "ct", efforts: ["low", "high"], effort: "high" }
+    ]
+  });
   payload.swarmCatalog.models = [
     { id: "inherit", label: "跟随主模型", kind: "inherit", group: "默认" },
     {
@@ -5333,7 +5542,9 @@ test("v2.3.0 dual-skin auto-switching (Starfield vs Claude), stage accent classe
 
   const mockApp = {
     async callServerTool(req) {
-      if (req.name === "workflow_app_get_settings") return { structuredContent: structuredClone(payload) };
+      if (req.name === "workflow_app_get_settings" || req.name === "workflow_app_save_settings") {
+        return { structuredContent: structuredClone(payload) };
+      }
       return { structuredContent: {} };
     }
   };
@@ -5348,45 +5559,176 @@ test("v2.3.0 dual-skin auto-switching (Starfield vs Claude), stage accent classe
   assert.match(rootEl.querySelector("#stage-card-coding").className, /\bstage-coding\b/);
   assert.match(rootEl.querySelector("#stage-card-code").className, /\bstage-code\b/);
 
-  // Step 3 (ChatGPT) -> Starfield skin (22 stars, no canvas)
+  // Step 3 (ChatGPT) -> unified pixel canvas + 3 micro-LEDs + openai vendor
   const planWrap = rootEl.querySelector("#cc-picker-plan").querySelector(".effort-capsule-wrap");
-  assert.equal(planWrap.getAttribute("data-slider-skin"), "starfield");
-  assert.equal(planWrap.querySelectorAll(".effort-star").length, 22);
+  assert.equal(planWrap.getAttribute("data-slider-vendor"), "openai");
+  assert.ok(planWrap.querySelector(".effort-pixel-canvas"));
+  assert.equal(planWrap.querySelectorAll(".effort-knob-led").length, 3);
+  assert.equal(planWrap.querySelectorAll(".effort-star").length, 0);
   assert.equal(planWrap.querySelector(".effort-claude-canvas"), null);
 
-  // Step 4 (Claude Opus 5.5) -> Claude skin (canvas + notch, zero stars, inactive until popover opens!)
+  // Step 4 (Claude Opus 5.5) -> unified pixel canvas + 3 micro-LEDs + claude vendor, idle while closed
   const codingPop = rootEl.querySelector("#cc-picker-coding");
   const codingWrap = codingPop.querySelector(".effort-capsule-wrap");
-  assert.equal(codingWrap.getAttribute("data-slider-skin"), "claude");
-  assert.equal(codingWrap.querySelectorAll(".effort-star").length, 0);
-  const claudeCanvas = codingWrap.querySelector(".effort-claude-canvas");
-  assert.ok(claudeCanvas);
-  assert.ok(codingWrap.querySelector(".effort-knob-notch"));
-  assert.equal(canvasPaints, 0, "Claude canvas must stay idle while popover is closed");
+  assert.equal(codingWrap.getAttribute("data-slider-vendor"), "claude");
+  const codingCanvas = codingWrap.querySelector(".effort-pixel-canvas");
+  assert.ok(codingCanvas);
+  assert.equal(codingWrap.querySelectorAll(".effort-knob-led").length, 3);
+  assert.equal(clearRectCount, 0, "Canvas must stay idle while popover is closed");
   assert.equal(rafCallbacks.size, 0, "Zero rAF scheduled while popover is closed");
 
-  // Direct native popover toggle open (WITHOUT triggering a rerender!) activates Claude canvas & DPR sizing
+  // Direct popover open paints ONCE, sets DPR 2x backing store & data-canvas-ready="1", schedules ZERO idle rAF
   codingPop._popoverOpen = true;
   codingPop.ontoggle({ currentTarget: codingPop, newState: "open" });
-  assert.ok(canvasPaints > 0, "Direct popover open must paint Claude pixel-dither canvas immediately");
-  assert.equal(claudeCanvas.width, 640, "DPR 2x backing store width");
-  assert.equal(claudeCanvas.height, 56, "DPR 2x backing store height");
-  assert.equal(claudeCanvas.style.getPropertyValue("width"), "320px");
-  assert.equal(claudeCanvas.style.getPropertyValue("height"), "28px");
-  assert.equal(rafCallbacks.size, 1, "Open Claude popover runs 1 idle canvas rAF");
+  assert.equal(clearRectCount, 1);
+  assert.equal(codingCanvas.width, 640);
+  assert.equal(codingCanvas.height, 60);
+  assert.equal(codingCanvas.style.getPropertyValue("width"), "320px");
+  assert.equal(codingCanvas.style.getPropertyValue("height"), "30px");
+  assert.equal(codingWrap.getAttribute("data-canvas-ready"), "1");
+  assert.equal(rafCallbacks.size, 0, "Open dot-matrix fader must NOT run an idle rAF loop");
 
-  // Repeated open-popover rerenders dispose old handles and keep exactly 1 live rAF
+  // Repeated open-popover rerenders still leave zero idle rAFs
   renderFn();
   renderFn();
-  assert.equal(rafCallbacks.size, 1, "Repeated open-popover rerenders must not leak canvas rAF handles");
+  assert.equal(rafCallbacks.size, 0);
 
-  // Closing live popover stops canvas rAF immediately
+  // Ordinary natural settlement on an open slider leaves zero idle rAFs
   const liveCodingPop = rootEl.querySelector("#cc-picker-coding");
-  liveCodingPop._popoverOpen = false;
-  liveCodingPop.ontoggle({ currentTarget: liveCodingPop, newState: "closed" });
-  assert.equal(rafCallbacks.size, 0, "Closing popover must cancel Claude canvas rAF");
+  liveCodingPop._popoverOpen = true;
+  liveCodingPop.ontoggle({ currentTarget: liveCodingPop, newState: "open" });
+  const settleInput = liveCodingPop.querySelector(".effort-range-slider");
+  settleInput.setPointerCapture = () => {};
+  settleInput.hasPointerCapture = () => true;
+  settleInput.releasePointerCapture = () => {};
+  settleInput.onpointerdown({
+    pointerId: 7,
+    pointerType: "mouse",
+    button: 0,
+    clientX: 10,
+    preventDefault() {}
+  });
+  settleInput.onpointerup({
+    pointerId: 7,
+    pointerType: "mouse",
+    button: 0,
+    clientX: 10,
+    preventDefault() {}
+  });
+  assert.ok(rafCallbacks.size > 0, "Natural pointer tap must schedule a settlement rAF");
+  let settleTs = 16;
+  let settleTicks = 0;
+  while (rafCallbacks.size > 0 && settleTicks < 40) {
+    settleTicks += 1;
+    settleTs += 16;
+    for (const [id, cb] of Array.from(rafCallbacks.entries())) {
+      rafCallbacks.delete(id);
+      cb(settleTs);
+    }
+  }
+  assert.ok(settleTicks > 0, "Settlement loop must advance at least 1 rAF tick");
+  assert.equal(rafCallbacks.size, 0, "Ordinary pointer settlement must not restart an idle rAF loop");
+  await new Promise((r) => setTimeout(r, 0));
 
+  // Verify gemini, deepseek, and custom vendors in DOM
+  payload.settings.swarm.workerModel = "gemini-helium-high";
+  await ctrl.loadSettings({ silent: true });
+  assert.equal(
+    rootEl.querySelector("#cc-picker-coding").querySelector(".effort-capsule-wrap").getAttribute("data-slider-vendor"),
+    "gemini"
+  );
+  ctrl.state.draftSettings.codexOverrides.plan = { provider: "deepseek", model: "follow", effort: "follow" };
+  renderFn();
+  assert.equal(
+    rootEl.querySelector("#cc-picker-plan").querySelector(".effort-capsule-wrap").getAttribute("data-slider-vendor"),
+    "deepseek"
+  );
+  ctrl.state.draftSettings.codexOverrides.plan = { provider: "my-relay", model: "ct", effort: "high" };
+  renderFn();
+  assert.equal(
+    rootEl.querySelector("#cc-picker-plan").querySelector(".effort-capsule-wrap").getAttribute("data-slider-vendor"),
+    "custom"
+  );
+
+  // Context-loss recovery: uncanceled event, suspended interim paint, restore on contextrestored, detach on dispose
+  const activePop = rootEl.querySelector("#cc-picker-coding");
+  const activeWrap = activePop.querySelector(".effort-capsule-wrap");
+  const activeCanvas = activeWrap.querySelector(".effort-pixel-canvas");
+  activePop._popoverOpen = true;
+  activePop.ontoggle({ currentTarget: activePop, newState: "open" });
+  assert.equal(activeWrap.getAttribute("data-canvas-ready"), "1");
+  assert.ok(themeObservers.size > 0, "MutationObserver must be registered on doc.documentElement");
+
+  const beforeLostClears = clearRectCount;
+  const lostEv = {
+    type: "contextlost",
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    }
+  };
+  activeCanvas.dispatchEvent(lostEv);
+  assert.equal(lostEv.defaultPrevented, false, "contextlost must NOT call preventDefault() so Chromium auto-restores");
+  assert.equal(activeWrap.getAttribute("data-canvas-ready"), null);
+
+  // Interim theme mutation AND slider input while lost must NOT paint or re-set data-canvas-ready
+  doc.documentElement.setAttribute("data-theme", "light");
+  for (const fn of themeObservers) fn();
+  const lostInput = activeWrap.querySelector(".effort-range-slider");
+  lostInput.value = "1";
+  lostInput.oninput({ target: lostInput });
+  assert.equal(clearRectCount, beforeLostClears, "Painting must stay suspended while context is lost");
+  assert.equal(activeWrap.getAttribute("data-canvas-ready"), null);
+
+  // contextrestored repaints immediately and restores data-canvas-ready="1"
+  activeCanvas.dispatchEvent({ type: "contextrestored" });
+  assert.equal(clearRectCount, beforeLostClears + 1);
+  assert.equal(activeWrap.getAttribute("data-canvas-ready"), "1");
+
+  // Bounded 1-shot layout retry: (a) persistent 0x0 schedules at most 1 retry rAF then stops
+  rectWidth = 0;
+  rectHeight = 0;
+  activePop._popoverOpen = false;
+  activePop.ontoggle({ currentTarget: activePop, newState: "closed" });
+  activeWrap.removeAttribute("data-canvas-ready");
+  activePop._popoverOpen = true;
+  activePop.ontoggle({ currentTarget: activePop, newState: "open" });
+  assert.equal(rafCallbacks.size, 1, "First 0x0 open schedules 1 retry rAF");
+  for (const [id, cb] of Array.from(rafCallbacks.entries())) {
+    rafCallbacks.delete(id);
+    cb(16);
+  }
+  assert.equal(rafCallbacks.size, 0, "Persistent 0x0 must stop after 1 retry rAF");
+  assert.equal(activeWrap.getAttribute("data-canvas-ready"), null);
+
+  // (b) Resize before retry fires cancels pending retry rAF and paints immediately
+  activePop._popoverOpen = false;
+  activePop.ontoggle({ currentTarget: activePop, newState: "closed" });
+  activePop._popoverOpen = true;
+  activePop.ontoggle({ currentTarget: activePop, newState: "open" });
+  assert.equal(rafCallbacks.size, 1);
+  rectWidth = 320;
+  rectHeight = 30;
+  for (const fn of resizeListeners) fn();
+  assert.equal(rafCallbacks.size, 0, "Resize before retry must cancel pending retry rAF");
+  assert.equal(activeWrap.getAttribute("data-canvas-ready"), "1");
+
+  // (c) Close before retry fires cancels pending retry rAF
+  rectWidth = 0;
+  rectHeight = 0;
+  activePop._popoverOpen = false;
+  activePop.ontoggle({ currentTarget: activePop, newState: "closed" });
+  activePop._popoverOpen = true;
+  activePop.ontoggle({ currentTarget: activePop, newState: "open" });
+  assert.equal(rafCallbacks.size, 1);
+  activePop._popoverOpen = false;
+  activePop.ontoggle({ currentTarget: activePop, newState: "closed" });
+  assert.equal(rafCallbacks.size, 0, "Closing popover must cancel pending retry rAF");
+
+  // dispose() detaches both contextlost and contextrestored listeners
   renderFn.dispose();
+  assert.equal((activeCanvas._listeners.get("contextlost") || []).length, 0);
+  assert.equal((activeCanvas._listeners.get("contextrestored") || []).length, 0);
   ctrl.dispose();
 });
 
@@ -5417,7 +5759,7 @@ test("v2.3.0 custom pointer state machine: single pointerId, lostpointercapture 
   doc.createElement = (tag) => {
     const node = origCreate(tag);
     if (tag === "div") {
-      node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 328, height: 28 });
+      node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 328, height: 30 });
     }
     if (tag === "input") {
       const captured = new Set();
@@ -5474,8 +5816,8 @@ test("v2.3.0 custom pointer state machine: single pointerId, lostpointercapture 
   renderFn = createSettingsRenderer({ rootEl, controller: ctrl, doc });
   await ctrl.loadSettings();
 
-  // Helper: map step ratio (0..1) -> clientX on 328px track (inset 14px, usable 300px)
-  const xFor = (ratio) => 14 + ratio * 300;
+  // Helper: map step ratio (0..1) -> clientX on 328px track (inset 10px, usable 308px)
+  const xFor = (ratio) => 10 + ratio * 308;
 
   // 1. Live binding key uses familyId for Step 4 and resolved activeProvider.id for Step 3
   const codingKeyBefore = computeLiveSliderBindingKey(ctrl.state, "cc-picker-coding");
@@ -5586,14 +5928,11 @@ test("v2.3.0 custom pointer state machine: single pointerId, lostpointercapture 
   ctrl.dispose();
 });
 
-test("v2.3.0 R1 fixes: opening picker B during settlement keeps B open, reduced-motion cancels active drag rAF, --slider-glow-delay continuity, single canvas paint & no resize reset, and warned external Claude keeps claude skin", async () => {
+test("v3.1 R1 fixes: opening picker B during settlement keeps B open, reduced-motion cancels active drag rAF, --slider-glow-delay continuity, single canvas paint & no resize reset, and warned external Claude keeps claude vendor", async () => {
   const css = fs.readFileSync(path.join(rootDir, "mcp", "ui", "settings.css"), "utf8");
-  assert.match(css, /--c-capsule-groove:\s*#848e9e;/);
-  assert.match(css, /--c-capsule-groove:\s*#5f687a;/);
   assert.match(css, /@keyframes effort-label-rise\s*\{\s*0%\s*\{\s*opacity:\s*1;/);
   assert.match(css, /\.picker-slider-value\.is-glowing::before\s*\{[\s\S]*var\(--slider-glow-delay,\s*0ms\)/);
   assert.match(css, /\.picker-slider-value\.is-glowing::after\s*\{[\s\S]*var\(--slider-glow-delay,\s*0ms\)/);
-  assert.match(css, /\.effort-capsule-energy\s*\{[\s\S]*opacity:\s*calc\(var\(--slider-energy,\s*0\)\s*\*\s*0\.42\);/);
 
   const doc = createMockDocument();
   const rootEl = doc.createElement("div");
@@ -5660,18 +5999,13 @@ test("v2.3.0 R1 fixes: opening picker B during settlement keeps B open, reduced-
         clearRect() {
           clearRectCount += 1;
         },
-        save() {},
-        restore() {},
         beginPath() {},
-        rect() {},
-        clip() {},
-        createLinearGradient() {
-          return { addColorStop() {} };
-        },
+        roundRect() {},
+        fill() {},
         fillRect() {}
       });
     } else if (tag === "div") {
-      node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 328, height: 28 });
+      node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 328, height: 30 });
     } else if (tag === "input") {
       const captured = new Set();
       node.setPointerCapture = (id) => captured.add(id);
@@ -5742,21 +6076,21 @@ test("v2.3.0 R1 fixes: opening picker B during settlement keeps B open, reduced-
   renderFn = createSettingsRenderer({ rootEl, controller: ctrl, doc });
   await ctrl.loadSettings();
 
-  // 1. Warned external Claude model keeps data-slider-skin="claude" even though trigger shows warn icon
+  // 1. Warned external Claude model keeps data-slider-vendor="claude" even though trigger shows warn icon
   const codingPop = rootEl.querySelector("#cc-picker-coding");
   assert.match(rootEl.querySelector('[data-focus-key="swarm:select"]').className, /\bhas-warning\b/);
-  assert.equal(codingPop.querySelector(".effort-capsule-wrap").getAttribute("data-slider-skin"), "claude");
+  assert.equal(codingPop.querySelector(".effort-capsule-wrap").getAttribute("data-slider-vendor"), "claude");
 
-  // 2. Opening Claude popover paints canvas ONCE (no double paint) and same-size resize does NOT reset backing store
+  // 2. Opening popover paints canvas ONCE (no double paint) and same-size resize does NOT reset backing store
   codingPop._popoverOpen = true;
   codingPop.ontoggle({ type: "toggle", currentTarget: codingPop, newState: "open" });
-  assert.equal(clearRectCount, 1, "Opening Claude popover must paint canvas exactly once");
+  assert.equal(clearRectCount, 1, "Opening popover must paint dot-matrix canvas exactly once");
   assert.equal(canvasWidthSets, 1, "Backing store initialized once");
   for (const fn of resizeListeners) fn();
   assert.equal(canvasWidthSets, 1, "Same-size resize must not reallocate canvas backing store");
 
   // 3. Opening picker B during picker A settlement: beforetoggle does NOT destroy B; toggle commits A and keeps B open!
-  const xFor = (r) => 14 + r * 300;
+  const xFor = (r) => 10 + r * 308;
   const codingSlider = codingPop.querySelector(".effort-range-slider");
   codingSlider.dispatchEvent({ type: "pointerdown", pointerType: "mouse", button: 0, pointerId: 1, clientX: xFor(0), preventDefault() {} });
   codingSlider.dispatchEvent({ type: "pointermove", pointerId: 1, clientX: xFor(0.94) });
@@ -5797,24 +6131,26 @@ test("v2.3.0 R1 fixes: opening picker B during settlement keeps B open, reduced-
     "0.600000"
   );
 
-  // 5. R2 fix: Step 3 review slider skin uses effectiveDefaultModel over stale preview.model after failed save
+  // 5. R2 fix: Step 3 review slider vendor uses effectiveDefaultModel over stale preview.model after failed save
   ctrl.state.draftSettings.codexOverrides.plan = { provider: "anthropic", model: "follow", effort: "follow" };
   ctrl.state.resolvedPreview.plan.model = "gpt-6.2-sol";
   ctrl.state.resolvedPreview.plan.providerId = "chatgpt";
   renderFn();
   assert.equal(
-    rootEl.querySelector("#cc-picker-plan").querySelector(".effort-capsule-wrap").getAttribute("data-slider-skin"),
+    rootEl.querySelector("#cc-picker-plan").querySelector(".effort-capsule-wrap").getAttribute("data-slider-vendor"),
     "claude",
-    "Review slider skin must prioritize live draft effectiveDefaultModel over stale preview.model"
+    "Review slider vendor must prioritize live draft effectiveDefaultModel over stale preview.model"
   );
 
   // 6. R2 fix: Slider transitions live inside @media (prefers-reduced-motion: no-preference), not base rules
   assert.equal(/\.effort-capsule-dot\s*\{\s*position:\s*absolute;[^}]*transition:/.test(css), false);
   assert.equal(/\.picker-slider-value\s*\{\s*position:\s*relative;[^}]*transition:/.test(css), false);
-  assert.equal(/\.effort-capsule-energy\s*\{\s*opacity:[^}]*transition:/.test(css), false);
-  assert.equal(/\.effort-capsule-stars\s*\{\s*opacity:[^}]*transition:/.test(css), false);
   assert.equal(/\.effort-capsule-wrap\s*\{[^}]*display:\s*flex;[^}]*transition:/.test(css), false);
+  assert.equal(/\.effort-capsule-knob\s*\{[^}]*position:\s*absolute;[^}]*transition:/.test(css), false);
+  assert.equal(/\.effort-knob-led\s*\{[^}]*inline-size:\s*4px;[^}]*transition:/.test(css), false);
   assert.match(css, /@media \(prefers-reduced-motion: no-preference\)\s*\{[\s\S]*\.effort-capsule-dot\s*\{\s*transition:/);
+  assert.match(css, /@media \(prefers-reduced-motion: no-preference\)\s*\{[\s\S]*\.effort-capsule-knob\s*\{\s*transition:/);
+  assert.match(css, /@media \(prefers-reduced-motion: no-preference\)\s*\{[\s\S]*\.effort-knob-led\s*\{\s*transition:/);
 
   renderFn.dispose();
   ctrl.dispose();
@@ -5938,7 +6274,7 @@ test("v2.5.0 upgrade banner detects X-My-Workflow-Version mismatch on 200 and 30
     renderFn = createPanelRenderer({ rootEl, controller: ctrl });
 
     assert.equal(typeof CLIENT_VERSION, "string");
-    assert.equal(CLIENT_VERSION, "3.1.0");
+    assert.equal(CLIENT_VERSION, "3.2.0");
     await ctrl.refreshSnapshot({ force: true });
     assert.equal(rootEl.querySelector(".upgrade-banner"), null);
 
@@ -6081,9 +6417,21 @@ test("v2.5.0 archive switcher: immediate stale unmount, read-only badge, auto ta
     assert.equal(ctrl.state.loading, true);
     assert.equal(rootEl.querySelector(".live-audit-banner"), null);
     assert.equal(rootEl.querySelector(".audit-cancel-btn"), null);
-    assert.ok(rootEl.querySelector(".archive-select"), "Archive select must remain visible while loading");
-    assert.ok(rootEl.querySelector(".archive-readonly-badge"));
-    assert.ok(rootEl.querySelector(".return-live-btn"));
+    const loadingMetaRow = rootEl.querySelector(".topbar-meta-row");
+    assert.ok(loadingMetaRow, "Meta row must remain visible while loading");
+    const loadingMetaRight = loadingMetaRow.querySelector(".topbar-meta-right");
+    assert.ok(loadingMetaRight, "Meta right wrapper must remain visible while loading");
+    assert.ok(loadingMetaRow.querySelector(".archive-select"), "Archive select must remain visible while loading");
+    assert.ok(loadingMetaRow.querySelector(".archive-readonly-badge"));
+    const loadingRefreshBtn = loadingMetaRight.querySelector(".refresh-icon-btn");
+    assert.ok(loadingRefreshBtn, "refresh-icon-btn must render inside .topbar-meta-right while loading");
+    assert.equal(loadingRefreshBtn.parentNode, loadingMetaRight);
+    assert.equal(loadingMetaRight.querySelector(".return-live-btn"), null, "return-live-btn must not render inside .topbar-meta-right");
+    const loadingArchiveBar = rootEl.querySelector(".topbar-archive-bar");
+    assert.ok(loadingArchiveBar, "topbar-archive-bar must render while loading archive");
+    const loadingReturnBtn = loadingArchiveBar.querySelector(".return-live-btn");
+    assert.ok(loadingReturnBtn, "return-live-btn must render inside .topbar-archive-bar while loading");
+    assert.equal(loadingReturnBtn.parentNode, loadingArchiveBar);
 
     // Late live snapshot arriving after switching to archive MUST be discarded
     delayedLiveLate.resolve(makeLive("live-stale"));
@@ -6097,8 +6445,31 @@ test("v2.5.0 archive switcher: immediate stale unmount, read-only badge, auto ta
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(ctrl.state.snapshot?.selectedArchiveId, "arch-a");
     assert.equal(ctrl.state.activeTab, "plan");
-    assert.match(rootEl.querySelector(".archive-readonly-badge").textContent, /历史只读/);
-    assert.equal(rootEl.querySelector(".return-live-btn").textContent, "返回当前轮次");
+    const archMetaRow = rootEl.querySelector(".topbar-meta-row");
+    assert.ok(archMetaRow, "Meta row must remain visible on resolved archive");
+    const archMetaRight = archMetaRow.querySelector(".topbar-meta-right");
+    assert.ok(archMetaRight, "Meta right wrapper must remain visible on resolved archive");
+    const archBadge = archMetaRow.querySelector(".archive-readonly-badge");
+    assert.ok(archBadge, "Archive read-only badge must render on resolved archive");
+    assert.match(archBadge.textContent, /历史只读/);
+    assert.ok(archMetaRow.querySelector(".archive-select"), "Archive select must remain in .topbar-meta-row");
+    const archRefreshBtn = archMetaRight.querySelector(".refresh-icon-btn");
+    assert.ok(archRefreshBtn, "refresh-icon-btn must render inside .topbar-meta-right on resolved archive");
+    assert.equal(archRefreshBtn.parentNode, archMetaRight);
+    assert.equal(archMetaRight.querySelector(".return-live-btn"), null, "return-live-btn must not render inside .topbar-meta-right");
+    const archBar = rootEl.querySelector(".topbar-archive-bar");
+    assert.ok(archBar, "topbar-archive-bar must render on resolved archive");
+    const returnLiveBtn = archBar.querySelector(".return-live-btn");
+    assert.ok(returnLiveBtn, "return-live-btn must render inside .topbar-archive-bar on resolved archive");
+    assert.equal(returnLiveBtn.parentNode, archBar);
+    assert.equal(returnLiveBtn.textContent, "返回当前轮次");
+
+    // Clicking return-live-btn removes .topbar-archive-bar immediately and after live settles
+    returnLiveBtn.onclick();
+    assert.equal(rootEl.querySelector(".topbar-archive-bar"), null, "Clicking return-live-btn must remove .topbar-archive-bar");
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(rootEl.querySelector(".topbar-archive-bar"), null, ".topbar-archive-bar must stay unmounted on live view");
 
     // Enter arch-b without plan.md from "agents" tab -> auto-switches to "reviews"
     ctrl.setTab("agents");
@@ -7091,6 +7462,11 @@ test("v3.0.0 Sidecar renderer syncs appearance attributes, dot-matrix stage bann
       cleanTaskDisplayTitle("Final Plan: My Workflow `v3.0.0` UI"),
       "My Workflow v3.0.0 UI"
     );
+    assert.equal(
+      cleanTaskDisplayTitle("Replay Audit Hardening & Final Offline Acceptance (`replay_in..."),
+      "Replay Audit Hardening & Final Offline Acceptance (replay_in..."
+    );
+    assert.equal(cleanTaskDisplayTitle("`"), "");
     const topbarCard = rootEl.querySelector(".topbar-card");
     assert.ok(topbarCard, "Sidecar must wrap task title & status bar inside frosted .topbar-card");
     assert.equal(
@@ -7100,6 +7476,89 @@ test("v3.0.0 Sidecar renderer syncs appearance attributes, dot-matrix stage bann
     );
     assert.equal(rootEl.querySelector(".brand"), null, "redundant .brand My Workflow row must be removed");
     ctrl.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("Sidecar topbar Option A single-row CSS contract and backtick-safe title rendering", async () => {
+  const prevDoc = globalThis.document;
+  const mockDoc = createMockDocument();
+  globalThis.document = mockDoc;
+  try {
+    const convId = "abcdef12-3456-4789-9012-34567890abcd";
+    const renderTitleCase = async (rawTitle) => {
+      const snap = makeSnapshot({ convId, etag: `etag-${rawTitle.length}` });
+      snap.conversations = [{ id: convId, title: rawTitle }];
+      const rootEl = mockDoc.createElement("div");
+      let renderFn = () => {};
+      const ctrl = createPanelController({
+        transport: makeTransport({ getConversationId: () => convId, fetchSnapshot: async () => snap }),
+        onRender: () => renderFn(),
+        setTimer: () => 1,
+        clearTimer: () => {}
+      });
+      renderFn = createPanelRenderer({ rootEl, controller: ctrl, doc: mockDoc });
+      await ctrl.refreshSnapshot({ force: true });
+      const titleEl = rootEl.querySelector(".topbar-conv-title");
+      const statusTextEl = rootEl.querySelector(".status-pill-text");
+      const result = {
+        text: titleEl?.textContent,
+        title: titleEl?.getAttribute("title"),
+        hasStatusText: Boolean(statusTextEl)
+      };
+      ctrl.dispose();
+      return result;
+    };
+
+    const unpaired = await renderTitleCase("Replay Audit Hardening & Final Offline Acceptance (`replay_in...");
+    assert.equal(unpaired.text, "Replay Audit Hardening & Final Offline Acceptance (replay_in...");
+    assert.equal(unpaired.title, "Replay Audit Hardening & Final Offline Acceptance (replay_in...");
+    assert.equal(unpaired.hasStatusText, true, "status pill text must carry .status-pill-text for ellipsis truncation");
+
+    const backtickOnly = await renderTitleCase("`");
+    assert.equal(backtickOnly.text, convId.slice(0, 8), "backtick-only title must fall back to conversation ID prefix");
+    assert.equal(backtickOnly.title, convId.slice(0, 8), "hover title must never restore raw backticks");
+
+    const sideCss = fs.readFileSync(path.join(rootDir, "mcp", "ui", "styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const rules = parseCssRuleBlocks(sideCss);
+    const bodyOf = (sel) => {
+      const block = rules.find((b) => b.selector === sel);
+      assert.ok(block, `Missing CSS rule for ${sel}`);
+      return block.body;
+    };
+    assert.match(bodyOf(".topbar-meta-row"), /flex-wrap\s*:\s*nowrap;/);
+    assert.match(bodyOf(".topbar-meta-left"), /flex-wrap\s*:\s*nowrap;/);
+    assert.match(bodyOf(".archive-select"), /min-width\s*:\s*84px;/);
+    for (const sel of [".status-pill", ".badge.archive-readonly-badge", ".archive-select", ".icon-btn.refresh-icon-btn"]) {
+      assert.match(bodyOf(sel), /block-size\s*:\s*28px;/, `${sel} must unify height to block-size: 28px`);
+    }
+    assert.match(bodyOf(".icon-btn.refresh-icon-btn"), /padding\s*:\s*0;/);
+    assert.match(bodyOf(".badge.archive-readonly-badge"), /padding\s*:\s*0 8px;/);
+    assert.match(bodyOf(".status-pill-text"), /overflow\s*:\s*hidden;/);
+    assert.match(bodyOf(".status-pill-text"), /text-overflow\s*:\s*ellipsis;/);
+    assert.match(bodyOf(".topbar-archive-bar"), /display\s*:\s*flex;/);
+    assert.match(bodyOf(".icon-btn.return-live-btn"), /width\s*:\s*100%;/);
+    assert.match(bodyOf(".icon-btn.return-live-btn"), /block-size\s*:\s*28px;/);
+    assert.match(bodyOf(".icon-btn.return-live-btn"), /padding\s*:\s*0 10px;/);
+
+    const narrowContainerBody = bodyOf("@container (max-width: 360px)");
+    assert.equal(narrowContainerBody.includes(".topbar-row2"), false, "stale .topbar-row2 rule must be removed");
+    assert.equal(
+      /\.archive-select\s*\{[^}]*width\s*:\s*100%/.test(narrowContainerBody),
+      false,
+      "@container (max-width: 360px) must not force .archive-select to width: 100%"
+    );
+
+    // Capsule tabbar must never wrap into a 2-row balloon and narrow overrides must follow base .tab-btn
+    assert.match(bodyOf(".tabbar"), /flex-wrap\s*:\s*nowrap;/);
+    assert.match(bodyOf(".tab-btn"), /white-space\s*:\s*nowrap;/);
+    assert.match(bodyOf(".tab-label"), /text-overflow\s*:\s*ellipsis;/);
+    assert.match(bodyOf(".tab-count"), /flex-shrink\s*:\s*0;/);
+    const tabBtnIdx = rules.findIndex((b) => b.selector === ".tab-btn");
+    const narrowIdx = rules.findIndex((b) => b.selector === "@container (max-width: 360px)");
+    assert.ok(narrowIdx > tabBtnIdx, "@container (max-width: 360px) must appear after .tab-btn so narrow padding wins");
+    assert.match(narrowContainerBody, /\.tab-btn\s*\{[^}]*padding\s*:\s*4px 6px;/);
   } finally {
     globalThis.document = prevDoc;
   }
@@ -7182,7 +7641,7 @@ test("v3.1.0 Control Center renders bare MY WORKFLOW + dot-matrix V3.1.0 hero wi
 
     const heroLabels = [header, ...header.querySelectorAll("[aria-label]")].map((n) => n.getAttribute("aria-label") || "");
     assert.ok(heroLabels.some((l) => /MY WORKFLOW/i.test(l)), "MY WORKFLOW dot-matrix banner must be present");
-    assert.ok(heroLabels.some((l) => /版本\s*3\.1$|V3\.1$/i.test(l)), "compact 2-digit dot-matrix V3.1 badge must be present");
+    assert.ok(heroLabels.some((l) => /版本\s*3\.2$|V3\.2$/i.test(l)), "compact 2-digit dot-matrix V3.2 badge must be present");
     assert.ok(
       header
         .querySelectorAll(".omt-led-dot")

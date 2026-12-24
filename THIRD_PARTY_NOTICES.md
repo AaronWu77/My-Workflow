@@ -57,7 +57,7 @@ The following open-source repositories inspired My Workflow's Codex integration 
    - **Contribution**: Visual design language inspiration for minimalist Dark/Light floating cards, 4 matched neutral palettes, Matte / Liquid Glass surfaces, electronic dot-matrix LED banners, and topographic contour backdrops.
 4. **`RMvdesi/obsidian-prism`**
    - **Repository**: `https://github.com/RMvdesi/obsidian-prism`
-   - **Contribution**: Interaction and visual inspiration for optical reasoning-effort sliders (`Starfield` / `Claude` dither skins) and capsule selector ergonomics.
+   - **Contribution**: Interaction inspiration for earlier popover and capsule selector ergonomics (the current reasoning-effort control is My Workflow's original dot-matrix LED fader).
 5. **`deepseek-ai/deepseek-harness`**
    - **Repository**: `https://github.com/deepseek-ai/deepseek-harness`
    - **Contribution**: Interaction inspiration for per-model multi-select reasoning effort configuration.

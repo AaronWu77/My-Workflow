@@ -14,7 +14,7 @@ import {
 
 /* global __MY_WORKFLOW_VERSION__ */
 export const CLIENT_VERSION =
-  typeof __MY_WORKFLOW_VERSION__ === "string" ? __MY_WORKFLOW_VERSION__ : "3.1.0";
+  typeof __MY_WORKFLOW_VERSION__ === "string" ? __MY_WORKFLOW_VERSION__ : "3.2.0";
 
 const POLL_INTERVAL_MS = 1500;
 const EMPTY_POLL_INTERVAL_MS = 2500;
@@ -307,7 +307,7 @@ export function cleanTaskDisplayTitle(raw) {
   if (typeof raw !== "string") return "";
   let s = raw
     .replace(/^#+\s*/, "")
-    .replace(/`([^`]*)`/g, "$1")
+    .replace(/`/g, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/__([^_]+)__/g, "$1")
     .replace(/\s+/g, " ")
@@ -2678,6 +2678,49 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     return selectEl;
   }
 
+  function renderTopbarMetaAndArchiveBar({
+    statusNode,
+    archiveSelectNode,
+    showReturnLive,
+    refreshing,
+    onReturnLive,
+    onRefresh
+  }) {
+    const metaRow = el(
+      "div",
+      { className: "topbar-meta-row" },
+      el("div", { className: "topbar-meta-left" }, statusNode, archiveSelectNode),
+      el(
+        "div",
+        { className: "topbar-meta-right" },
+        el("button", {
+          type: "button",
+          className: `icon-btn refresh-icon-btn${refreshing ? " is-spinning" : ""}`,
+          "data-focus-key": "refresh-btn",
+          "aria-label": refreshing ? "正在刷新" : "刷新进度",
+          title: refreshing ? "正在刷新…" : "刷新进度",
+          disabled: refreshing,
+          textContent: "↻",
+          onclick: onRefresh
+        })
+      )
+    );
+    const archiveBar = showReturnLive
+      ? el(
+          "div",
+          { className: "topbar-archive-bar" },
+          el("button", {
+            type: "button",
+            className: "icon-btn return-live-btn",
+            "data-focus-key": "return-live-btn",
+            textContent: "返回当前轮次",
+            onclick: onReturnLive
+          })
+        )
+      : null;
+    return [metaRow, archiveBar];
+  }
+
   function renderLiveAuditBanner(snap) {
     if (!snap || snap.readOnlyArchive === true || !snap.liveAudit) return null;
     const la = snap.liveAudit;
@@ -2848,41 +2891,16 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
             className: "topbar-conv-title",
             textContent: st.selectedArchiveId ? "正在切换历史轮次…" : "当前会话"
           }),
-          el(
-            "div",
-            { className: "topbar-meta-row" },
-            el(
-              "div",
-              { className: "topbar-meta-left" },
-              isSelectedArchive
-                ? el("span", { className: "badge archive-readonly-badge", textContent: "历史只读" })
-                : null,
-              archiveSelectNode
-            ),
-            el(
-              "div",
-              { className: "topbar-meta-right" },
-              isSelectedArchive
-                ? el("button", {
-                    type: "button",
-                    className: "icon-btn return-live-btn",
-                    "data-focus-key": "return-live-btn",
-                    textContent: "返回当前轮次",
-                    onclick: () => controller.selectArchive(null)
-                  })
-                : null,
-              el("button", {
-                type: "button",
-                className: `icon-btn refresh-icon-btn${st.refreshing ? " is-spinning" : ""}`,
-                "data-focus-key": "refresh-btn",
-                "aria-label": st.refreshing ? "正在刷新" : "刷新进度",
-                title: st.refreshing ? "正在刷新…" : "刷新进度",
-                disabled: st.refreshing,
-                textContent: "↻",
-                onclick: () => void controller.refreshSnapshot({ force: true })
-              })
-            )
-          )
+          ...renderTopbarMetaAndArchiveBar({
+            statusNode: isSelectedArchive
+              ? el("span", { className: "badge archive-readonly-badge", textContent: "历史只读" })
+              : null,
+            archiveSelectNode,
+            showReturnLive: isSelectedArchive,
+            refreshing: st.refreshing,
+            onReturnLive: () => controller.selectArchive(null),
+            onRefresh: () => void controller.refreshSnapshot({ force: true })
+          })
         )
       );
 
@@ -2941,10 +2959,29 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     const reviewsCount = snap.reviews.length;
     const isReadOnlyArchive = snap.readOnlyArchive === true;
     const isDone = wf.stepNumber === 6 && !wf.isRunning;
-    const rawTitle = selectedConv?.title || (selectedId ? selectedId.slice(0, 8) : "当前会话");
-    const currentTitle = cleanTaskDisplayTitle(rawTitle) || rawTitle;
+    const fallbackTitle = selectedId ? selectedId.slice(0, 8) : "当前会话";
+    const rawTitle = selectedConv?.title || fallbackTitle;
+    const currentTitle = cleanTaskDisplayTitle(rawTitle) || fallbackTitle;
     const updatedAgo = fmtTimeAgo(snap.generatedAt);
     const waitingStatusText = updatedAgo ? `等待输入 · ${updatedAgo}` : "等待输入";
+    const statusNode = isReadOnlyArchive
+      ? el("span", { className: "badge archive-readonly-badge", textContent: "历史只读" })
+      : el(
+          "span",
+          {
+            className: `status-pill ${wf.isRunning ? "running" : isDone ? "done" : ""}`,
+            role: "status",
+            "aria-live": "polite"
+          },
+          el("span", {
+            className: `status-dot ${wf.isRunning ? "running" : isDone ? "completed" : "waiting"}`,
+            "aria-hidden": "true"
+          }),
+          el("span", {
+            className: "status-pill-text",
+            textContent: wf.isRunning ? "运行中" : isDone ? "已完成" : waitingStatusText
+          })
+        );
 
     const topbar = el(
       "header",
@@ -2955,58 +2992,17 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
         { className: "topbar-card omt-group" },
         el("h1", {
           className: "topbar-conv-title",
-          title: rawTitle,
+          title: currentTitle,
           textContent: currentTitle
         }),
-        el(
-          "div",
-          { className: "topbar-meta-row" },
-          el(
-            "div",
-            { className: "topbar-meta-left" },
-            isReadOnlyArchive
-              ? el("span", { className: "badge archive-readonly-badge", textContent: "历史只读" })
-              : el(
-                  "span",
-                  {
-                    className: `status-pill ${wf.isRunning ? "running" : isDone ? "done" : ""}`,
-                    role: "status",
-                    "aria-live": "polite"
-                  },
-                  el("span", {
-                    className: `status-dot ${wf.isRunning ? "running" : isDone ? "completed" : "waiting"}`,
-                    "aria-hidden": "true"
-                  }),
-                  el("span", {
-                    textContent: wf.isRunning ? "运行中" : isDone ? "已完成" : waitingStatusText
-                  })
-                ),
-            archiveSelectNode
-          ),
-          el(
-            "div",
-            { className: "topbar-meta-right" },
-            isReadOnlyArchive
-              ? el("button", {
-                  type: "button",
-                  className: "icon-btn return-live-btn",
-                  "data-focus-key": "return-live-btn",
-                  textContent: "返回当前轮次",
-                  onclick: () => controller.selectArchive(null)
-                })
-              : null,
-            el("button", {
-              type: "button",
-              className: `icon-btn refresh-icon-btn${st.refreshing ? " is-spinning" : ""}`,
-              "data-focus-key": "refresh-btn",
-              "aria-label": st.refreshing ? "正在刷新" : "刷新进度",
-              title: st.refreshing ? "正在刷新…" : "刷新进度",
-              disabled: st.refreshing,
-              textContent: "↻",
-              onclick: () => void controller.refreshSnapshot({ force: true })
-            })
-          )
-        )
+        ...renderTopbarMetaAndArchiveBar({
+          statusNode,
+          archiveSelectNode,
+          showReturnLive: isReadOnlyArchive,
+          refreshing: st.refreshing,
+          onReturnLive: () => controller.selectArchive(null),
+          onRefresh: () => void controller.refreshSnapshot({ force: true })
+        })
       )
     );
 
@@ -3084,11 +3080,12 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           type: "button",
           role: "tab",
           className: "tab-btn",
+          title: "成员与模型动态",
           "data-focus-key": "tab:agents",
           "aria-selected": st.activeTab === "agents" ? "true" : "false",
           onclick: () => controller.setTab("agents")
         },
-        "成员与模型动态",
+        el("span", { className: "tab-label", textContent: "成员与模型动态" }),
         el("span", { className: "tab-count", textContent: String(currentAgentCount) })
       ),
       el(
@@ -3097,11 +3094,12 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           type: "button",
           role: "tab",
           className: "tab-btn",
+          title: "当前计划",
           "data-focus-key": "tab:plan",
           "aria-selected": st.activeTab === "plan" ? "true" : "false",
           onclick: () => controller.setTab("plan")
         },
-        "当前计划",
+        el("span", { className: "tab-label", textContent: "当前计划" }),
         snap.plan?.exists ? el("span", { className: "tab-count", textContent: "1" }) : null
       ),
       el(
@@ -3110,11 +3108,12 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           type: "button",
           role: "tab",
           className: "tab-btn",
+          title: "审核记录",
           "data-focus-key": "tab:reviews",
           "aria-selected": st.activeTab === "reviews" ? "true" : "false",
           onclick: () => controller.setTab("reviews")
         },
-        "审核记录",
+        el("span", { className: "tab-label", textContent: "审核记录" }),
         el("span", { className: "tab-count", textContent: String(reviewsCount) })
       )
     );

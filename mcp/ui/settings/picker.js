@@ -1,5 +1,5 @@
 /**
- * Shared Antigravity-grade Popover Model Picker + 28px Dual-Skin Optical Slider.
+ * Shared Antigravity-grade Popover Model Picker + 30px Original Dot-Matrix LED Fader.
  *
  * Follows modern-web-guidance verbatim:
  * - `viewport-aware-dropdowns`: button-revealing-a-button-group via
@@ -20,24 +20,20 @@ import {
   SLIDER_MAX_GLOW_DURATION_MS,
   SLIDER_RISE_DURATION_MS,
   SLIDER_SNAP_EPS,
-  SLIDER_STAR_COUNT,
-  buildStarfieldSpecs,
-  computeEffortFillGradient,
   computeEffortValueStyle,
-  computeStarRuntimeStyle,
   effortVisualState,
+  getSliderVendorPalette,
   indexFromRatio,
   hysteresisIndex,
   knobTranslateXPx,
-  paintClaudeDitherFrame,
+  paintDotMatrixSliderFrame,
   ratioFromIndex,
   ratioFromTrackX,
   resolveReleaseIndex,
-  resolveSliderSkin,
+  resolveSliderVendor,
   stepCatchupMotion
 } from "./slider-engine.js";
 
-const STAR_SPECS = buildStarfieldSpecs(SLIDER_STAR_COUNT);
 const SLIDER_KEYS = new Set([
   "ArrowLeft",
   "ArrowRight",
@@ -48,7 +44,6 @@ const SLIDER_KEYS = new Set([
   "PageUp",
   "PageDown"
 ]);
-const IDLE_CANVAS_FRAME_INTERVAL_MS = 32;
 
 function defaultNowMs() {
   return typeof performance !== "undefined" && typeof performance.now === "function"
@@ -290,7 +285,7 @@ export function renderModelPickerPopover({
     const sliderId = `${id}-effort-slider`;
     const isSingleStep = steps.length <= 1;
     const bindingKey = sliderSpec.bindingKey ?? null;
-    const skin = resolveSliderSkin(sliderSpec.skin || sliderSpec.iconKey || selectedSummary?.iconKey);
+    const vendor = resolveSliderVendor(sliderSpec.iconKey || selectedSummary?.iconKey);
 
     const committedIndex = activeIndex;
     let detentIndex = activeIndex;
@@ -308,16 +303,14 @@ export function renderModelPickerPopover({
     let dragLastTs = 0;
     let settleRafId = null;
     let settleLastTs = 0;
-    let idleCanvasRafId = null;
-    let idleCanvasLastTs = 0;
     let openMeasureRafId = null;
+    let openMeasureRetried = false;
+    let canvasContextLost = false;
     let feedbackTimer = null;
     let isOpen = false;
     let isHidden = false;
     let isDisposed = false;
-    let lastStarBand = -1;
     let env = readEnvironmentState(doc, win);
-    let flowTime = Number(runtimeState?.canvasClock?.get(id) || 0);
     let canvasCssW = 0;
     let canvasCssH = 0;
     let canvasDpr = 0;
@@ -335,39 +328,19 @@ export function renderModelPickerPopover({
       });
       const leftExpr = isSingleStep
         ? "50%"
-        : `calc(14px + (100% - 28px) * ${idx / maxIdx})`;
+        : `calc(10px + (100% - 20px) * ${idx / maxIdx})`;
       dot.style.setProperty("left", leftExpr);
       return dot;
     });
 
-    let starNodes = [];
-    let starDotNodes = [];
-    let energyNode = null;
-    let starsContainer = null;
-    let canvasEl = null;
-
-    if (skin === "starfield") {
-      energyNode = el(
-        "div",
-        { className: "effort-capsule-energy" },
-        el("div", { className: "effort-capsule-sweep" })
-      );
-      starNodes = STAR_SPECS.map((spec) => {
-        const dotEl = el("span", { className: "effort-star-dot" });
-        const starEl = el("span", { className: "effort-star" }, dotEl);
-        starEl.style.setProperty("top", `${spec.topPct}%`);
-        starDotNodes.push(dotEl);
-        return starEl;
-      });
-      starsContainer = el("div", { className: "effort-capsule-stars" }, starNodes);
-    } else {
-      canvasEl = el("canvas", { className: "effort-claude-canvas" });
-    }
+    const canvasEl = el("canvas", { className: "effort-pixel-canvas" });
 
     const knobEl = el(
       "div",
       { className: "effort-capsule-knob", "aria-hidden": "true" },
-      el("span", { className: "effort-knob-notch" })
+      el("span", { className: "effort-knob-led" }),
+      el("span", { className: "effort-knob-led" }),
+      el("span", { className: "effort-knob-led" })
     );
 
     const sliderInput = el("input", {
@@ -395,14 +368,11 @@ export function renderModelPickerPopover({
       "div",
       {
         className: `effort-capsule-wrap${isSingleStep ? " is-single-step" : ""}`,
-        "data-slider-skin": skin
+        "data-slider-vendor": vendor
       },
       el(
         "div",
         { className: "effort-capsule-visual", "aria-hidden": "true" },
-        el("div", { className: "effort-capsule-fill" }),
-        energyNode,
-        starsContainer,
         canvasEl,
         el("div", { className: "effort-capsule-dots" }, dotNodes)
       ),
@@ -446,37 +416,21 @@ export function renderModelPickerPopover({
       }
     }
 
-    function syncStarfield(ratio) {
-      if (skin !== "starfield") return;
-      const band = Math.round(ratio * 50);
-      if (band === lastStarBand) return;
-      lastStarBand = band;
-      for (let i = 0; i < STAR_SPECS.length; i += 1) {
-        const st = computeStarRuntimeStyle(STAR_SPECS[i], ratio);
-        if (st.visible) {
-          starNodes[i].style.removeProperty("display");
-          starNodes[i].style.setProperty("animation-duration", `${st.durationSec}s`);
-          starNodes[i].style.setProperty("animation-delay", `${st.delaySec}s`);
-          starDotNodes[i].style.setProperty("--star-b", String(st.brightness));
-        } else {
-          starNodes[i].style.setProperty("display", "none");
-        }
-      }
-    }
-
-    function paintClaudeNow() {
-      if (skin !== "claude" || !canvasEl || !isOpen || isDisposed) return;
+    function paintMatrixNow() {
+      if (!isOpen || isHidden || isDisposed || canvasContextLost) return;
       if (typeof capsuleWrap.getBoundingClientRect !== "function") return;
       const rect = capsuleWrap.getBoundingClientRect();
       if (!rect || rect.width < 4 || rect.height < 4) {
-        if (reqFrame && openMeasureRafId === null && !isHidden) {
+        if (reqFrame && openMeasureRafId === null && !openMeasureRetried) {
+          openMeasureRetried = true;
           openMeasureRafId = reqFrame(() => {
             openMeasureRafId = null;
-            paintClaudeNow();
+            paintMatrixNow();
           });
         }
         return;
       }
+      stopOpenMeasureRaf();
       env = readEnvironmentState(doc, win);
       if (rect.width !== canvasCssW || rect.height !== canvasCssH || env.dpr !== canvasDpr) {
         canvasCssW = rect.width;
@@ -490,17 +444,16 @@ export function renderModelPickerPopover({
       const ctx = typeof canvasEl.getContext === "function" ? canvasEl.getContext("2d") : null;
       if (!ctx) return;
       ctx.setTransform(canvasDpr, 0, 0, canvasDpr, 0, 0);
-      const fillWidth = knobTranslateXPx(visualRatio, canvasCssW, SLIDER_KNOB_INSET_PX);
-      const { energy } = effortVisualState(visualRatio, isSingleStep);
-      paintClaudeDitherFrame(ctx, {
+      paintDotMatrixSliderFrame(ctx, {
         width: canvasCssW,
         height: canvasCssH,
-        fillWidth,
-        energy,
-        flowTime,
-        isDark: env.isDark,
-        reducedMotion: env.reducedMotion
+        ratio: visualRatio,
+        detentCount: steps.length,
+        isSingleStep,
+        vendor,
+        isDark: env.isDark
       });
+      capsuleWrap.setAttribute("data-canvas-ready", "1");
     }
 
     function applyDiscreteDisplay(idx) {
@@ -518,11 +471,13 @@ export function renderModelPickerPopover({
     function applyVisualFrame(ratio, idx, { useKnobTransform = false } = {}) {
       const { step } = applyDiscreteDisplay(idx);
       const vis = effortVisualState(ratio, isSingleStep);
-      const valueStyle = computeEffortValueStyle(vis.ratio, env.isDark);
+      const palette = getSliderVendorPalette(vendor, env.isDark);
+      const valueStyle = computeEffortValueStyle(vendor, env.isDark);
       capsuleWrap.style.setProperty("--slider-visual-ratio", vis.ratio.toFixed(6));
       capsuleWrap.style.setProperty("--slider-energy", vis.energy.toFixed(4));
-      capsuleWrap.style.setProperty("--slider-fill-bg", computeEffortFillGradient(vis.ratio));
-      capsuleWrap.style.setProperty("--slider-star-opacity", vis.starOpacity.toFixed(4));
+      capsuleWrap.style.setProperty("--slider-accent", palette.main);
+      capsuleWrap.style.setProperty("--slider-accent-bright", palette.bright);
+      capsuleWrap.style.setProperty("--slider-accent-glow", palette.glow);
       capsuleWrap.setAttribute("data-energy-active", String(vis.energyActive));
       valueTextEl.style.setProperty("color", valueStyle.color);
       valueTextEl.style.setProperty("--slider-glow-color", valueStyle.glowColor);
@@ -534,11 +489,7 @@ export function renderModelPickerPopover({
         dotNodes[i].className = `effort-capsule-dot${isFilled ? " is-filled" : ""}${isAct ? " is-active" : ""}`;
       }
 
-      if (skin === "starfield") {
-        syncStarfield(vis.ratio);
-      } else {
-        paintClaudeNow();
-      }
+      paintMatrixNow();
 
       if (useKnobTransform) {
         applyKnobTransform(vis.ratio);
@@ -650,49 +601,11 @@ export function renderModelPickerPopover({
       }
     }
 
-    function stopIdleCanvasLoop() {
-      if (idleCanvasRafId !== null) {
-        cancelFrame(idleCanvasRafId);
-        idleCanvasRafId = null;
-      }
-    }
-
     function stopOpenMeasureRaf() {
       if (openMeasureRafId !== null) {
         cancelFrame(openMeasureRafId);
         openMeasureRafId = null;
       }
-    }
-
-    function syncIdleCanvasLoop() {
-      const shouldRun =
-        skin === "claude" &&
-        isOpen &&
-        !isHidden &&
-        !isDisposed &&
-        !env.reducedMotion &&
-        pointerMode === "idle" &&
-        reqFrame !== null;
-      if (!shouldRun) {
-        stopIdleCanvasLoop();
-        return;
-      }
-      if (idleCanvasRafId !== null) return;
-      idleCanvasLastTs = nowFn();
-      const tick = (ts) => {
-        idleCanvasRafId = null;
-        if (isDisposed || !isOpen || isHidden || env.reducedMotion || pointerMode !== "idle") return;
-        const now = Number.isFinite(ts) ? ts : nowFn();
-        const elapsedMs = now - idleCanvasLastTs;
-        if (elapsedMs >= IDLE_CANVAS_FRAME_INTERVAL_MS) {
-          flowTime += Math.min(0.1, elapsedMs / 1000);
-          idleCanvasLastTs = now;
-          runtimeState?.canvasClock?.set(id, flowTime);
-          paintClaudeNow();
-        }
-        idleCanvasRafId = reqFrame(tick);
-      };
-      idleCanvasRafId = reqFrame(tick);
     }
 
     function resetToIdle() {
@@ -706,7 +619,6 @@ export function renderModelPickerPopover({
       cachedRect = null;
       capsuleWrap.removeAttribute("data-dragging");
       clearKnobInlineTransform();
-      syncIdleCanvasLoop();
     }
 
     function releaseCaptureIfHeld(ptrId) {
@@ -727,10 +639,6 @@ export function renderModelPickerPopover({
         const now = Number.isFinite(ts) ? ts : nowFn();
         const dt = Math.max(0.001, Math.min(0.1, (now - dragLastTs) / 1000));
         dragLastTs = now;
-        if (skin === "claude" && !env.reducedMotion) {
-          flowTime += dt;
-          runtimeState?.canvasClock?.set(id, flowTime);
-        }
         let done;
         if (didDragBeyondTap) {
           visualRatio = dragTargetRatio;
@@ -741,7 +649,7 @@ export function renderModelPickerPopover({
           done = next.done;
         }
         applyVisualFrame(visualRatio, detentIndex, { useKnobTransform: true });
-        if (!done || (skin === "claude" && !env.reducedMotion)) {
+        if (!done) {
           dragRafId = reqFrame(tick);
         }
       };
@@ -789,10 +697,6 @@ export function renderModelPickerPopover({
         const now = Number.isFinite(ts) ? ts : nowFn();
         const dt = Math.max(0.001, Math.min(0.1, (now - settleLastTs) / 1000));
         settleLastTs = now;
-        if (skin === "claude" && !env.reducedMotion) {
-          flowTime += dt;
-          runtimeState?.canvasClock?.set(id, flowTime);
-        }
         const next = stepCatchupMotion(visualRatio, targetRatio, dt, { stiffness: 48 });
         visualRatio = next.value;
         if (next.done) {
@@ -892,7 +796,6 @@ export function renderModelPickerPopover({
       }
       ev.preventDefault?.();
       sliderInput.focus?.({ preventScroll: true });
-      stopIdleCanvasLoop();
       activePointerId = ev.pointerId ?? 0;
       if (ev.pointerId !== undefined && typeof sliderInput.setPointerCapture === "function") {
         sliderInput.setPointerCapture(ev.pointerId);
@@ -1142,8 +1045,8 @@ export function renderModelPickerPopover({
         if (pointerMode !== "idle") {
           applyKnobTransform(visualRatio);
         }
-        if (skin === "claude" && isOpen) {
-          paintClaudeNow();
+        if (isOpen && !isHidden) {
+          paintMatrixNow();
         }
       };
       if (typeof win?.ResizeObserver === "function") {
@@ -1153,6 +1056,29 @@ export function renderModelPickerPopover({
       } else if (typeof win?.addEventListener === "function") {
         win.addEventListener("resize", onResize);
         cleanups.push(() => win.removeEventListener?.("resize", onResize));
+      }
+
+      const onContextLost = () => {
+        canvasContextLost = true;
+        stopOpenMeasureRaf();
+        capsuleWrap.removeAttribute("data-canvas-ready");
+      };
+      const onContextRestored = () => {
+        canvasContextLost = false;
+        canvasCssW = 0;
+        canvasCssH = 0;
+        canvasDpr = 0;
+        if (isOpen && !isHidden && !isDisposed) {
+          paintMatrixNow();
+        }
+      };
+      if (typeof canvasEl.addEventListener === "function") {
+        canvasEl.addEventListener("contextlost", onContextLost);
+        canvasEl.addEventListener("contextrestored", onContextRestored);
+        cleanups.push(() => {
+          canvasEl.removeEventListener?.("contextlost", onContextLost);
+          canvasEl.removeEventListener?.("contextrestored", onContextRestored);
+        });
       }
 
       const refreshTheme = () => {
@@ -1175,18 +1101,13 @@ export function renderModelPickerPopover({
         if (isDisposed) return;
         env = readEnvironmentState(doc, win);
         if (env.reducedMotion) {
-          stopIdleCanvasLoop();
           if (pointerMode === "dragging") {
             stopDragRaf();
             visualRatio = dragTargetRatio;
             applyVisualFrame(visualRatio, detentIndex, { useKnobTransform: true });
           } else if (pointerMode === "settling") {
             finishSettlement();
-          } else if (skin === "claude" && isOpen) {
-            paintClaudeNow();
           }
-        } else {
-          syncIdleCanvasLoop();
         }
       };
       const motionMedia = typeof win?.matchMedia === "function" ? win.matchMedia("(prefers-reduced-motion: reduce)") : null;
@@ -1203,15 +1124,12 @@ export function renderModelPickerPopover({
           isOpen = flag;
           if (!isOpen) {
             stopOpenMeasureRaf();
-            stopIdleCanvasLoop();
             if (pointerMode !== "idle") interrupt("popover-close");
             return;
           }
+          openMeasureRetried = false;
           env = readEnvironmentState(doc, win);
           applyVisualFrame(visualRatio, detentIndex, { useKnobTransform: pointerMode !== "idle" });
-          if (skin === "claude") {
-            syncIdleCanvasLoop();
-          }
         },
         setHidden(nextHidden) {
           if (isDisposed) return;
@@ -1220,14 +1138,13 @@ export function renderModelPickerPopover({
           isHidden = flag;
           if (isHidden) {
             stopOpenMeasureRaf();
-            stopIdleCanvasLoop();
             if (pointerMode !== "idle") interrupt("hidden");
             return;
           }
+          openMeasureRetried = false;
           env = readEnvironmentState(doc, win);
-          if (isOpen && skin === "claude") {
-            paintClaudeNow();
-            syncIdleCanvasLoop();
+          if (isOpen) {
+            paintMatrixNow();
           }
         },
         interrupt,
@@ -1237,7 +1154,6 @@ export function renderModelPickerPopover({
           clearFeedbackTimer();
           stopDragRaf();
           stopSettleRaf();
-          stopIdleCanvasLoop();
           stopOpenMeasureRaf();
           for (const fn of cleanups) fn();
           cleanups.length = 0;

@@ -47,7 +47,7 @@ import {
   buildTopoBackdrop
 } from "./visual-primitives.js";
 
-const CLIENT_VERSION = "3.1.0";
+const CLIENT_VERSION = "3.2.0";
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 function formatDisplayVersion(version) {
@@ -153,7 +153,6 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
   let openPopoverId = null;
   let mountedSliderHandles = new Map();
   const sliderRuntimeState = {
-    canvasClock: new Map(),
     transitions: new Map()
   };
   let sliderGesture = {
@@ -939,7 +938,6 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
       handle.dispose();
     }
     resetGestureState();
-    sliderRuntimeState.canvasClock.clear();
     sliderRuntimeState.transitions.clear();
     jobLogScrollMap.clear();
   };

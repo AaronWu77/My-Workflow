@@ -375,7 +375,7 @@ test("collectSyncFiles excludes sensitive files, rejects stale UI bundles, and r
   const noticesText = Buffer.from(noticesFile.base64, "base64").toString("utf8");
   assert.ok(noticesText.includes("@lobehub/icons-static-svg@1.107.0"));
   assert.ok(noticesText.includes("Copyright (c) 2023 LobeHub"));
-  assert.equal(realPayload.version, "3.1.0");
+  assert.equal(realPayload.version, "3.2.0");
   assert.equal(realPayload.files.some((f) => f.path === "sidecars/workflow_panel/sidecar.json"), true);
   assert.equal(realPayload.files.some((f) => f.path === "sidecars/workflow_panel/main.mjs"), true);
   assert.equal(realPayload.files.some((f) => f.path === "sidecars/workflow_panel/server-core.mjs"), true);
@@ -2118,10 +2118,10 @@ test("v2.5.0 verifySidecarBundle enforces expectedVersion, panel.html version li
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   const lock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package-lock.json"), "utf8"));
   const plugin = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "plugin.json"), "utf8"));
-  assert.equal(pkg.version, "3.1.0");
-  assert.equal(lock.version, "3.1.0");
-  assert.equal(lock.packages[""].version, "3.1.0");
-  assert.equal(plugin.version, "3.1.0");
+  assert.equal(pkg.version, "3.2.0");
+  assert.equal(lock.version, "3.2.0");
+  assert.equal(lock.packages[""].version, "3.2.0");
+  assert.equal(plugin.version, "3.2.0");
 
   const validDir = makeTempDir("mw-v25-verify-");
   t.after(() => fs.rmSync(validDir, { recursive: true, force: true }));
@@ -2231,7 +2231,7 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
   const { PANEL_VERSION, createSidecarHandlers } = await import(
     pathToFileURL(path.join(REPO_ROOT, "sidecars", "workflow_panel", "server-core.mjs")).href
   );
-  assert.equal(PANEL_VERSION, "3.1.0");
+  assert.equal(PANEL_VERSION, "3.2.0");
 
   const brainRoot = makeTempDir("mw-v25-sc-brain-");
   const jobsRoot = makeTempDir("mw-v25-sc-jobs-");
@@ -2264,13 +2264,13 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
 
   const assertBaseHeaders = (res) => {
     assert.equal(res.headers["Cache-Control"], "no-store");
-    assert.equal(res.headers["X-My-Workflow-Version"], "3.1.0");
+    assert.equal(res.headers["X-My-Workflow-Version"], "3.2.0");
   };
 
   // No conversationId
   const emptyRes = handlers.handleSnapshot({});
   assert.equal(emptyRes.status, 200);
-  assert.equal(emptyRes.body.serverVersion, "3.1.0");
+  assert.equal(emptyRes.body.serverVersion, "3.2.0");
   assertBaseHeaders(emptyRes);
 
   // Weak/quoted ETag stripped + unchanged + notModified=1 -> 304 empty body
@@ -2281,7 +2281,7 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
     notModified: "1"
   });
   assert.equal(lastSnapArgs.etag, "abc123");
-  assert.equal(lastSnapArgs.versionTag, "3.1.0");
+  assert.equal(lastSnapArgs.versionTag, "3.2.0");
   assert.equal(notModRes.status, 304);
   assert.equal(notModRes.body, null);
   assert.equal(notModRes.headers.ETag, '"abc123"');
@@ -2295,7 +2295,7 @@ test("v2.5.0 sidecar server-core: 304 vs 200 negotiation, version headers, archi
   assert.equal(lastSnapArgs.etag, "abc123");
   assert.equal(compatRes.status, 200);
   assert.equal(compatRes.body.unchanged, true);
-  assert.equal(compatRes.body.serverVersion, "3.1.0");
+  assert.equal(compatRes.body.serverVersion, "3.2.0");
   assert.equal(compatRes.headers.ETag, '"abc123"');
   assertBaseHeaders(compatRes);
 
@@ -2621,7 +2621,7 @@ function createInstallablePluginFixture(
 
 test("shared collector supports checkFreshMtime toggle, includes installer/privacy scripts, and rejects symlinked dist", (t) => {
   const realBundle = buildPluginBundle(REPO_ROOT, { checkFreshMtime: false });
-  assert.equal(realBundle.version, "3.1.0");
+  assert.equal(realBundle.version, "3.2.0");
   const realPaths = new Set(realBundle.files.map((f) => f.path));
   assert.equal(realPaths.has("scripts/install.mjs"), true);
   assert.equal(realPaths.has("scripts/check-privacy.mjs"), true);
