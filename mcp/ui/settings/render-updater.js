@@ -1,4 +1,4 @@
-import { buildDotGlyph, buildPixelMosaicTail } from "../visual-primitives.js";
+import { buildCornerReticles, buildDotGlyph, buildPixelMosaicTail } from "../visual-primitives.js";
 
 function installModeLabel(mode) {
   if (mode === "git") return "Git 直接更新";
@@ -71,7 +71,7 @@ export function createUpdaterRenderer({ el, doc, controller }) {
               { className: "inline-confirm-actions" },
               el("button", {
                 type: "button",
-                className: "btn primary",
+                className: "btn primary hw-key",
                 "data-focus-key": "updater:confirm",
                 disabled: st.updateApplying,
                 textContent: st.updateApplying ? "修复中…" : "确认修复更新",
@@ -79,7 +79,7 @@ export function createUpdaterRenderer({ el, doc, controller }) {
               }),
               el("button", {
                 type: "button",
-                className: "btn",
+                className: "btn hw-key",
                 "data-focus-key": "updater:cancel",
                 disabled: st.updateApplying,
                 textContent: "取消",
@@ -92,7 +92,7 @@ export function createUpdaterRenderer({ el, doc, controller }) {
             { className: "updater-action-row" },
             el("button", {
               type: "button",
-              className: "btn primary",
+              className: "btn primary hw-key",
               "data-focus-key": "updater:arm",
               disabled: st.updateApplying || st.updateLoading,
               textContent: "修复上次中断的更新",
@@ -113,7 +113,7 @@ export function createUpdaterRenderer({ el, doc, controller }) {
                 { className: "inline-confirm-actions" },
                 el("button", {
                   type: "button",
-                  className: "btn primary",
+                  className: "btn primary hw-key",
                   "data-focus-key": "updater:confirm",
                   disabled: st.updateApplying,
                   textContent: st.updateApplying ? "更新中…" : "确认开始更新",
@@ -121,7 +121,7 @@ export function createUpdaterRenderer({ el, doc, controller }) {
                 }),
                 el("button", {
                   type: "button",
-                  className: "btn",
+                  className: "btn hw-key",
                   "data-focus-key": "updater:cancel",
                   disabled: st.updateApplying,
                   textContent: "取消",
@@ -134,7 +134,7 @@ export function createUpdaterRenderer({ el, doc, controller }) {
               { className: "updater-action-row" },
               el("button", {
                 type: "button",
-                className: "btn primary",
+                className: "btn primary hw-key",
                 "data-focus-key": "updater:arm",
                 disabled: st.updateApplying || st.updateLoading,
                 textContent: `一键更新至 v${latestVersion}`,
@@ -143,12 +143,21 @@ export function createUpdaterRenderer({ el, doc, controller }) {
             )
         : null;
 
+    const reticleTone = st.updateError
+      ? "danger"
+      : checkFailed || canRecover
+        ? "warn"
+        : st.updateResult?.ok
+          ? "ok"
+          : "accent";
+
     return el(
       "section",
       {
-        className: "omt-group omt-drawer updater-drawer",
+        className: "omt-group omt-drawer updater-drawer hw-reticle-host",
         "aria-label": "GitHub Release 安全更新"
       },
+      buildCornerReticles(doc, { tone: reticleTone }),
       el(
         "div",
         { className: "omt-tile omt-drawer-head-tile" },
@@ -174,7 +183,7 @@ export function createUpdaterRenderer({ el, doc, controller }) {
           { className: "omt-tile-aside" },
           el("button", {
             type: "button",
-            className: "btn btn-sm",
+            className: "btn btn-sm hw-key",
             "data-focus-key": "updater:check",
             disabled: st.updateLoading || st.updateApplying,
             textContent: st.updateLoading ? "检查中…" : "重新检查",
@@ -182,13 +191,14 @@ export function createUpdaterRenderer({ el, doc, controller }) {
           }),
           el("button", {
             type: "button",
-            className: "btn btn-sm",
+            className: "btn btn-sm hw-key",
             "data-focus-key": "updater:close",
             textContent: "收起",
             onclick: () => controller.toggleUpdateDrawer(false)
           })
         )
       ),
+      el("div", { className: "hw-px-rule", "aria-hidden": "true" }),
       el(
         "div",
         { className: "metrics-grid updater-metrics" },

@@ -153,8 +153,10 @@ export function formatWindowLabel(mins) {
 function normalizeSingleWindow(win, slot) {
   if (!win || typeof win !== "object") return null;
   const usedRaw = win.usedPercent ?? win.used_percent;
-  if (usedRaw === undefined || usedRaw === null) return null;
-  const usedPercent = Math.min(100, Math.max(0, Math.round(Number(usedRaw))));
+  if (typeof usedRaw !== "number" && (typeof usedRaw !== "string" || !usedRaw.trim())) return null;
+  const parsedUsed = typeof usedRaw === "number" ? usedRaw : Number(usedRaw);
+  if (!Number.isFinite(parsedUsed)) return null;
+  const usedPercent = Math.min(100, Math.max(0, Math.round(parsedUsed)));
   const windowMins = Number(win.windowDurationMins ?? win.window_minutes ?? 0);
   const resetsAtSec = Number(win.resetsAt ?? win.resets_at ?? 0) || null;
   return {
@@ -230,6 +232,49 @@ export function normalizeRateLimits(rawRateLimits, resetCreditsInfo = null) {
   };
 }
 
+function sanitizeCachedWindow(w) {
+  if (
+    !w ||
+    typeof w !== "object" ||
+    typeof w.remainingPercent !== "number" ||
+    !Number.isFinite(w.remainingPercent) ||
+    w.remainingPercent < 0 ||
+    w.remainingPercent > 100 ||
+    typeof w.usedPercent !== "number" ||
+    !Number.isFinite(w.usedPercent) ||
+    w.usedPercent < 0 ||
+    w.usedPercent > 100
+  ) {
+    return null;
+  }
+  const slot = typeof w.slot === "string" ? w.slot.toWellFormed() : null;
+  const label = typeof w.label === "string" ? w.label.toWellFormed() : "";
+  const windowMins =
+    typeof w.windowMins === "number" && Number.isFinite(w.windowMins) && w.windowMins > 0
+      ? w.windowMins
+      : null;
+  return { ...w, slot, label, windowMins };
+}
+
+function sanitizeCachedRatePayload(cached) {
+  if (!cached || typeof cached !== "object") return null;
+  if (!cached.normalized || typeof cached.normalized !== "object") return cached;
+  const rawWindows = Array.isArray(cached.normalized.windows) ? cached.normalized.windows : [];
+  const windows = rawWindows.map(sanitizeCachedWindow).filter(Boolean);
+  const shortWindow = sanitizeCachedWindow(cached.normalized.shortWindow);
+  const longWindow = sanitizeCachedWindow(cached.normalized.longWindow);
+  return {
+    ...cached,
+    normalized: {
+      ...cached.normalized,
+      windows,
+      shortWindow,
+      longWindow,
+      hasShortWindow: Boolean(shortWindow)
+    }
+  };
+}
+
 /**
  * Query live account + rateLimits via `codex app-server` (zero tokens spent).
  */
@@ -238,8 +283,8 @@ export async function fetchLiveRateLimits({ forceRefresh = false, timeoutMs = 40
   const cacheFile = rateCachePath(resolved);
   if (!forceRefresh && fs.existsSync(cacheFile)) {
     try {
-      const cached = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
-      if (cached.fetchedAtMs && Date.now() - cached.fetchedAtMs < 45_000) {
+      const cached = sanitizeCachedRatePayload(JSON.parse(fs.readFileSync(cacheFile, "utf8")));
+      if (cached && cached.fetchedAtMs && Date.now() - cached.fetchedAtMs < 45_000) {
         return { ...cached, fromCache: true };
       }
     } catch {}
@@ -276,7 +321,8 @@ export async function fetchLiveRateLimits({ forceRefresh = false, timeoutMs = 40
 
   if (fs.existsSync(cacheFile)) {
     try {
-      return { ...JSON.parse(fs.readFileSync(cacheFile, "utf8")), fromCache: true, stale: true };
+      const stale = sanitizeCachedRatePayload(JSON.parse(fs.readFileSync(cacheFile, "utf8")));
+      if (stale) return { ...stale, fromCache: true, stale: true };
     } catch {}
   }
 

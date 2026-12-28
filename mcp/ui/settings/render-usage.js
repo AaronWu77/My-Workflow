@@ -6,7 +6,28 @@ import {
   fmtTokenCell,
   fmtTokens
 } from "./format.js";
-import { buildDotMatrixMeter, buildPixelMosaicTail, resolvePixelToneForVendor } from "../visual-primitives.js";
+import { buildPixelMosaicTail, buildPxIcon, resolvePixelToneForVendor } from "../visual-primitives.js";
+
+const QUOTA_METER_TIERS = Object.freeze([
+  Object.freeze({ tone: "ok", label: "充裕", range: ">60%" }),
+  Object.freeze({ tone: "info", label: "中等", range: "36–60%" }),
+  Object.freeze({ tone: "warn", label: "偏低", range: "16–35%" }),
+  Object.freeze({ tone: "danger", label: "告急", range: "≤15%" })
+]);
+
+const QUOTA_TAIL_TONE = Object.freeze({
+  ok: "openai",
+  info: "deepseek",
+  warn: "claude",
+  danger: "storage"
+});
+
+export function resolveQuotaMeterTone(remainingPercent) {
+  if (remainingPercent > 60) return QUOTA_METER_TIERS[0];
+  if (remainingPercent > 35) return QUOTA_METER_TIERS[1];
+  if (remainingPercent > 15) return QUOTA_METER_TIERS[2];
+  return QUOTA_METER_TIERS[3];
+}
 
 export function createUsageRenderer({
   el,
@@ -16,7 +37,7 @@ export function createUsageRenderer({
   getIsSyncingDom,
   renderStorageSection = () => null
 }) {
-  return function renderUsagePanel(st) {
+  return function renderUsagePanel(st, meterManager, activeMeterKeys) {
     const snap = st.usageSnapshot;
     const providers = snap?.providers || st.codexCatalog?.providers || [];
     const selectedId = st.usageViewedProvider || snap?.viewedProvider || st.codexCatalog?.defaultProvider || "chatgpt";
@@ -43,14 +64,18 @@ export function createUsageRenderer({
           })
         )
       ),
-      el("button", {
-        type: "button",
-        className: "btn primary",
-        "data-focus-key": "usage:refresh",
-        disabled: st.usageLoading,
-        textContent: st.usageLoading ? "刷新中…" : "立即刷新",
-        onclick: () => void controller.refreshUsage({ provider: selectedId, forceRefresh: true })
-      })
+      el(
+        "button",
+        {
+          type: "button",
+          className: `btn primary hw-key${st.usageLoading ? " is-spinning" : ""}`,
+          "data-focus-key": "usage:refresh",
+          disabled: st.usageLoading,
+          onclick: () => void controller.refreshUsage({ provider: selectedId, forceRefresh: true })
+        },
+        buildPxIcon(doc, "refresh", { size: 11 }),
+        st.usageLoading ? "刷新中…" : "立即刷新"
+      )
     );
 
     if (st.usageError && !snap) {
@@ -64,7 +89,7 @@ export function createUsageRenderer({
           el("div", { className: "error-banner-title", textContent: "读取额度与记录失败" }),
           el("div", { className: "error-banner-msg", textContent: st.usageError })
         ),
-        renderStorageSection(st)
+        renderStorageSection(st, meterManager, activeMeterKeys)
       );
     }
 
@@ -77,7 +102,7 @@ export function createUsageRenderer({
           className: "empty-hint",
           textContent: st.usageLoading ? "正在读取额度与调用记录…" : "点击「立即刷新」获取额度与记录"
         }),
-        renderStorageSection(st)
+        renderStorageSection(st, meterManager, activeMeterKeys)
       );
     }
 
@@ -127,36 +152,36 @@ export function createUsageRenderer({
       blocks.push(accountCard);
 
       if (windows.length > 0) {
+        const routeId = route?.id || selectedId;
         windows.forEach((w, idx) => {
-          const rem = Math.max(0, Math.min(100, Number(w.remainingPercent ?? 0)));
-          const labelId = `quota-win-label-${idx}`;
-          const toneCls = rem <= 15 ? "danger" : rem <= 35 ? "warn" : "";
+          const rem = w.remainingPercent;
+          const quotaTone = resolveQuotaMeterTone(rem);
           const resetTxt = fmtResetCountdown(w.resetsAt);
+          const quotaKey = `quota:${encodeURIComponent(routeId)}:${idx}:${encodeURIComponent(w.slot ?? "")}:${encodeURIComponent(w.windowMins ?? "")}:${encodeURIComponent(w.label ?? "")}`;
           blocks.push(
             el(
               "div",
               { className: "quota-card omt-tile" },
-              buildPixelMosaicTail(doc, rem <= 15 ? "storage" : routeTone, { seed: 61 + idx * 7, cols: 14, rows: 6 }),
+              buildPixelMosaicTail(doc, QUOTA_TAIL_TONE[quotaTone.tone], { seed: 61 + idx * 7, cols: 14, rows: 6 }),
               el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
               el(
                 "div",
                 { className: "quota-head omt-tile-front" },
-                el("span", { id: labelId, className: "quota-title", textContent: `${w.label} 配额余量` }),
+                el("span", { className: "quota-title", textContent: `${w.label} 配额余量` }),
                 el("span", { className: "quota-pct", textContent: `${rem}%` })
               ),
-              el("progress", {
-                className: `quota-progress omt-tile-front ${toneCls}`.trim(),
-                max: 100,
-                value: rem,
-                "aria-labelledby": labelId
-              }),
-              buildDotMatrixMeter(doc, {
-                cols: 34,
-                rows: 2,
-                ratio: rem / 100,
-                tone: rem <= 15 ? "danger" : rem <= 35 ? "warn" : "ok",
-                className: "omt-dm-meter quota-dm-meter omt-tile-front"
-              }),
+              meterManager.mount(
+                quotaKey,
+                {
+                  ratio: rem / 100,
+                  tone: quotaTone.tone,
+                  size: "md",
+                  detents: 4,
+                  ariaLabel: `${w.label} 配额余量`,
+                  className: "quota-dm-meter omt-tile-front"
+                },
+                activeMeterKeys
+              ),
               el("div", {
                 className: "quota-meta omt-tile-front",
                 textContent: [`已用 ${w.usedPercent ?? 100 - rem}%`, resetTxt].filter(Boolean).join(" · ")
@@ -164,6 +189,20 @@ export function createUsageRenderer({
             )
           );
         });
+        blocks.push(
+          el(
+            "div",
+            { className: "hw-meter-legend", "aria-label": "配额余量色阶说明" },
+            QUOTA_METER_TIERS.map((tier) =>
+              el(
+                "span",
+                { className: `hw-meter-legend-item hw-meter-tone-${tier.tone}` },
+                el("span", { className: "hw-meter-legend-swatch", "aria-hidden": "true" }),
+                el("span", { className: "hw-meter-legend-label", textContent: `${tier.label} ${tier.range}` })
+              )
+            )
+          )
+        );
       } else {
         blocks.push(
           el("div", { className: "policy-note", textContent: "暂无激活的 5h/7d 限流窗口数据。" })
@@ -326,16 +365,21 @@ export function createUsageRenderer({
               "div",
               { className: "detail-files" },
               fileUris.map((f) =>
-                el("button", {
-                  type: "button",
-                  className: "file-chip",
-                  title: f.path || f.uri,
-                  textContent: `↗ ${f.label || f.path || f.uri}`,
-                  onclick: (ev) => {
-                    ev.stopPropagation();
-                    void controller.openAuxFileUri(f.uri);
-                  }
-                })
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "file-chip hw-key sm",
+                    title: f.path || f.uri,
+                    "aria-label": `打开文件 ${f.path || f.label || f.uri}`,
+                    onclick: (ev) => {
+                      ev.stopPropagation();
+                      void controller.openAuxFileUri(f.uri);
+                    }
+                  },
+                  buildPxIcon(doc, "openExternal", { size: 10 }),
+                  el("span", { className: "file-chip-label", textContent: f.label || f.path || f.uri })
+                )
               )
             )
           : null,
@@ -496,7 +540,7 @@ export function createUsageRenderer({
       )
     );
 
-    const storageNode = renderStorageSection(st);
+    const storageNode = renderStorageSection(st, meterManager, activeMeterKeys);
     if (storageNode) {
       blocks.push(storageNode);
     }

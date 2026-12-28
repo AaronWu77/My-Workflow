@@ -13,7 +13,9 @@ fs.mkdirSync(distDir, { recursive: true });
 fs.mkdirSync(sidecarDistDir, { recursive: true });
 
 async function bundlePage({ jsFile, cssFile, outPath, title, loadingText, preloadScript = null, colorSchemeMeta = false, define = undefined }) {
-  const rawCss = fs.readFileSync(path.join(__dirname, "ui", cssFile), "utf8");
+  const hardwareCss = fs.readFileSync(path.join(__dirname, "ui", "hardware.css"), "utf8");
+  const pageCss = fs.readFileSync(path.join(__dirname, "ui", cssFile), "utf8");
+  const rawCss = `${hardwareCss}\n${pageCss}`;
   const cssResult = await esbuild.transform(rawCss, {
     loader: "css",
     minify: true
@@ -45,7 +47,7 @@ async function bundlePage({ jsFile, cssFile, outPath, title, loadingText, preloa
 <style>${css}</style>
 </head>
 <body>
-<div id="app"><div class="shell"><div class="empty-hint">${loadingText}</div></div></div>
+<div id="app"><div class="shell hw-pane"><div class="hw-pane-inner"><div class="empty-hint">${loadingText}</div></div></div></div>
 <script>${js}</script>
 </body>
 </html>`;

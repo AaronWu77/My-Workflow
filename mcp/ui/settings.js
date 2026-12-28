@@ -44,72 +44,13 @@ import {
   bindTileGlintPointer,
   buildDotMatrixBanner,
   buildDotMatrixCanvas,
-  buildTopoBackdrop
+  buildPxIcon,
+  buildTopoBackdrop,
+  createOpticalMeterManager,
+  formatDisplayVersion
 } from "./visual-primitives.js";
 
-const CLIENT_VERSION = "3.2.0";
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function formatDisplayVersion(version) {
-  return String(version).replace(/^(\d+\.\d+)\.0$/, "$1");
-}
-
-function buildToolbarIcon(doc, kind) {
-  const mk = (tag, attrs, ...kids) => {
-    const n = doc.createElementNS(SVG_NS, tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v !== undefined && v !== null && v !== false) n.setAttribute(k, String(v));
-    }
-    for (const kid of kids) {
-      if (kid) n.append(kid);
-    }
-    return n;
-  };
-  const svgAttrs = {
-    viewBox: "0 0 24 24",
-    width: 16,
-    height: 16,
-    fill: "none",
-    stroke: "currentColor",
-    "stroke-width": 1.8,
-    "stroke-linecap": "round",
-    "stroke-linejoin": "round",
-    "aria-hidden": "true",
-    focusable: "false"
-  };
-  if (kind === "appearance") {
-    return mk(
-      "svg",
-      svgAttrs,
-      mk("circle", { cx: 12, cy: 12, r: 3.2 }),
-      mk("path", { d: "M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" })
-    );
-  }
-  if (kind === "update") {
-    return mk(
-      "svg",
-      svgAttrs,
-      mk("path", { d: "M12 3v11" }),
-      mk("path", { d: "M7.5 10.5L12 15l4.5-4.5" }),
-      mk("path", { d: "M4.5 17.5v1.5a1.5 1.5 0 001.5 1.5h12a1.5 1.5 0 001.5-1.5v-1.5" })
-    );
-  }
-  if (kind === "sync") {
-    return mk(
-      "svg",
-      svgAttrs,
-      mk("path", { d: "M20 12a8 8 0 11-2.34-5.66L20 8.5" }),
-      mk("path", { d: "M20 4v4.5h-4.5" })
-    );
-  }
-  return mk(
-    "svg",
-    svgAttrs,
-    mk("path", { d: "M4 12a8 8 0 1013.66-5.66L16 8" }),
-    mk("path", { d: "M4 7v5h5" }),
-    mk("path", { d: "M12 8.5v4l2.5 1.5" })
-  );
-}
+const CLIENT_VERSION = "3.3.0";
 
 if (typeof globalThis !== "undefined") {
   globalThis.__MY_WORKFLOW_ICON_ATTRIBUTION__ = THIRD_PARTY_ICON_ATTRIBUTION;
@@ -563,10 +504,9 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
     renderStorageSection
   });
 
-  const unbindGlint = bindTileGlintPointer(
-    rootEl,
-    doc?.defaultView || (typeof window !== "undefined" ? window : null)
-  );
+  const win = doc?.defaultView || (typeof window !== "undefined" ? window : null);
+  const meterManager = createOpticalMeterManager(doc, win);
+  const unbindGlint = bindTileGlintPointer(rootEl, win);
 
   function render() {
     if (isDisposed) return;
@@ -606,6 +546,7 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
     }
 
     renderToken += 1;
+    const activeMeterKeys = new Set();
     const savedFocus = captureFocus(rootEl, doc);
     const incomingSliderHandles = new Map();
     const registerSliderHandle = (popoverId, handle) => {
@@ -654,28 +595,28 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
       "button",
       {
         type: "button",
-        className: `omt-circle-btn${st.appearanceDrawerOpen ? " is-active" : ""}`,
+        className: `omt-circle-btn hw-key sq${st.appearanceDrawerOpen ? " is-active" : ""}`,
         "data-focus-key": "btn:appearance",
         "aria-label": "外观与材质",
         "aria-pressed": st.appearanceDrawerOpen ? "true" : "false",
         title: "外观与材质",
         onclick: () => controller.toggleAppearanceDrawer()
       },
-      buildToolbarIcon(doc, "appearance")
+      buildPxIcon(doc, "theme", { size: 13 })
     );
 
     const updateBtn = el(
       "button",
       {
         type: "button",
-        className: `omt-circle-btn${st.updateDrawerOpen ? " is-active" : ""}`,
+        className: `omt-circle-btn hw-key sq${st.updateDrawerOpen ? " is-active" : ""}`,
         "data-focus-key": "btn:update",
         "aria-label": hasUpdateDot ? "检查更新（发现新版本）" : "检查更新",
         "aria-pressed": st.updateDrawerOpen ? "true" : "false",
         title: hasUpdateDot ? "发现新版本，点击查看" : "检查更新",
         onclick: () => controller.toggleUpdateDrawer()
       },
-      buildToolbarIcon(doc, "update"),
+      buildPxIcon(doc, "update", { size: 13 }),
       hasUpdateDot ? el("span", { className: "omt-notif-dot", "aria-hidden": "true" }) : null
     );
 
@@ -683,28 +624,28 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
       "button",
       {
         type: "button",
-        className: "btn omt-circle-btn",
+        className: `btn omt-circle-btn hw-key sq${st.syncing ? " is-spinning" : ""}`,
         "data-focus-key": "btn:sync",
         "aria-label": st.syncing ? "同步中" : "同步线路",
         title: st.syncing ? "同步中…" : "同步线路",
         disabled: st.syncing || st.loading,
         onclick: () => void controller.loadSettings()
       },
-      buildToolbarIcon(doc, "sync")
+      buildPxIcon(doc, "refresh", { size: 13 })
     );
 
     const resetBtn = el(
       "button",
       {
         type: "button",
-        className: "btn omt-circle-btn",
+        className: "btn omt-circle-btn hw-key sq",
         "data-focus-key": "btn:reset",
         "aria-label": "恢复默认设置",
         title: "恢复默认设置",
         disabled: st.loading || st.saving,
         onclick: () => void controller.resetToDefaults()
       },
-      buildToolbarIcon(doc, "reset")
+      buildPxIcon(doc, "reset", { size: 13 })
     );
 
     const headerActions = el("div", { className: "header-actions omt-utility-group" }, syncBtn, resetBtn);
@@ -720,7 +661,7 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
             { className: "error-banner-actions" },
             el("button", {
               type: "button",
-              className: "btn danger",
+              className: "btn danger hw-key",
               textContent: "重试加载",
               onclick: () => void controller.loadSettings()
             })
@@ -740,13 +681,13 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
               { className: "error-banner-actions" },
               el("button", {
                 type: "button",
-                className: "btn danger",
+                className: "btn danger hw-key",
                 textContent: "重试保存",
                 onclick: () => void controller.retrySave()
               }),
               el("button", {
                 type: "button",
-                className: "btn",
+                className: "btn hw-key",
                 disabled: !st.savedSettings,
                 textContent: "放弃未保存更改",
                 onclick: () => controller.discardUnsaved()
@@ -760,11 +701,11 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
         [
           el(
             "div",
-            { className: "shell omt-shell" },
+            { className: "shell omt-shell hw-pane" },
             showTopo ? buildTopoBackdrop(doc) : null,
             el(
               "div",
-              { className: "shell-content" },
+              { className: "shell-content hw-pane-inner" },
               header,
               el("div", { className: "omt-nav-bar" }, el("div", { className: "omt-utility-group" }, appearanceBtn, updateBtn), headerActions),
               renderAppearanceDrawer(st),
@@ -779,6 +720,7 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
         ],
         new Map()
       );
+      meterManager.commit(new Set());
       restoreFocus(rootEl, savedFocus);
       return;
     }
@@ -825,7 +767,7 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
     const tablist = el(
       "div",
       {
-        className: "cc-tablist omt-pill",
+        className: "cc-tablist omt-pill hw-seg-rail",
         focusgroup: "tablist nomemory",
         role: "tablist",
         "aria-label": "My Workflow 总控中心"
@@ -848,7 +790,7 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
           ? renderOrchestrationPanel(st, registerSliderHandle)
           : t.id === "providers"
             ? renderProvidersPanel(st)
-            : renderUsagePanel(st);
+            : renderUsagePanel(st, meterManager, activeMeterKeys);
 
       const panelNode = el(
         "div",
@@ -879,12 +821,12 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
       [
         el(
           "div",
-          { className: "shell omt-shell" },
+          { className: "shell omt-shell hw-pane" },
           buildDotMatrixCanvas(doc, { id: "cc-dm-bg", width: 1120, height: 920 }),
           showTopo ? buildTopoBackdrop(doc) : null,
           el(
             "div",
-            { className: "shell-content" },
+            { className: "shell-content hw-pane-inner" },
             header,
             navBar,
             renderAppearanceDrawer(st),
@@ -897,6 +839,7 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
       ],
       incomingSliderHandles
     );
+    meterManager.commit(activeMeterKeys);
     restoreOpenPopover(st.activeTab);
     activateSliderHandles(st.activeTab);
     const desiredFocusKey = pendingReturnFocusKey || savedFocus.activeKey || deferredFocusKey;
@@ -921,6 +864,7 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
 
   render.setHidden = (hidden) => {
     isDocumentHidden = Boolean(hidden);
+    meterManager.setHidden(isDocumentHidden);
     for (const handle of mountedSliderHandles.values()) {
       handle.setHidden(isDocumentHidden);
     }
@@ -930,6 +874,7 @@ export function createSettingsRenderer({ rootEl, controller, doc = document }) {
     if (isDisposed) return;
     isDisposed = true;
     unbindGlint();
+    meterManager.dispose();
     clearSliderPointerUpTimer();
     const handles = Array.from(mountedSliderHandles.values());
     mountedSliderHandles.clear();

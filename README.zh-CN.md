@@ -11,7 +11,7 @@
 [English](./README.md) · **简体中文**
 
 [![CI](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v3.2-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v3.2)
+[![Release](https://img.shields.io/badge/release-v3.3-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v3.3)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981.svg)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-0284c7.svg)](https://nodejs.org/)
 
@@ -57,12 +57,14 @@
 ### 高效省 Token 的多轮聚焦复审
 
 - **保持深度、减少冗余** — R1–R5 全程保持一致的推理强度不降档，同时在后续轮次中复用评审上下文并聚焦增量 Diff，大幅降低重复消耗。
+- **高预算 HTTP 兼容运行时（`native_http_chat`）** — 支持 `120` 次只读工具调用（写模式 `128` 次）、`60` 轮对话、`8 MiB` 上下文窗口、`800` 行 / `64 KiB` UTF-8 字节安全分页读取、计划快照完整阅读强校验，以及触及预算或截止预留时优雅收尾输出结论。
 - **反过度防御编码约束** — 只在真实外部输入与 IO 边界做校验，避免在内部模块堆砌猜测性的 `try/catch`、静默兜底或无用兼容分支。
 
-### 同步深浅色双可视化面板
+### 同步深浅色硬件仪表盘双可视化面板
 
-- **左侧控制中心** — 统一管理审核轮次策略、阶段模型路由、API 提供商、5h/7d 额度与请求记录、主题外观（4 套中性色板、Matte / Liquid Glass 材质与可选等高线背景）、**存储回收站** 与一键安全更新。
-- **右侧实时侧边面板** — 自动绑定当前 Antigravity 会话，实时展示 6 步进度、Swarm 成员状态与所用模型、大白话审核摘要、同会话历史轮次只读回看，以及运行中审查的安全中止。
+- **统一硬件像素视觉语言** — 左右双面板共享外层 `6px` 精密像素机身框与四角 90° 瞄准角标、全站 `<= 6px` 锐利圆角体系、5×5 点阵像素图标与触感键帽（8 步机械步进旋转刷新）、反色实心高对比 Tab 栏，以及带径向光晕与弹簧平滑追赶动效的 **Canvas 2D 4 行光学 LED 仪表面板**。
+- **左侧控制中心** — 统一管理审核轮次策略、阶段模型路由、API 提供商、4 档 Canvas 2D 5h/7d 配额条与请求记录、紧凑硬件配置矩阵外观（4 套中性色板、Matte / Liquid Glass 材质与可选等高线背景）、带 3 条实时占用条的 **存储回收站** 与一键安全更新。
+- **右侧实时侧边面板** — 自动绑定当前 Antigravity 会话，实时展示 6 步 Canvas 2D 进度条、**支持一键跳对应 Tab 的 3 格 KPI 条**（`计划审核` · `并行编码` · `代码审核`）、Swarm 成员状态与所用模型、大白话审核摘要、同会话历史轮次只读回看，以及运行中审查的安全中止。
 
 > 两套界面构建产物均已随仓库提交，安装后开箱即用。
 
@@ -193,10 +195,10 @@ npm test
 npm run check:privacy
 ```
 
-**从 v1.x / v2.x 升级到 v3.2：**
+**从 v1.x / v2.x / v3.x 升级到 v3.3：**
 - 从 `v1.x` 升级前，请先停止仍在运行的旧版 `my-workflow` MCP 与执行进程。
 - 升级后首次启动会自动迁移旧版 `providers.json` 与 `settings.json`，不会改动 `credentials.json`。
-- 升级完成后重启 Antigravity，即可加载 `v3.2` 服务端与侧边面板。完整变更日志见 [CHANGELOG.md](./CHANGELOG.md)。
+- 升级完成后重启 Antigravity，即可加载 `v3.3` 服务端与侧边面板。完整变更日志见 [CHANGELOG.md](./CHANGELOG.md)。
 
 </details>
 

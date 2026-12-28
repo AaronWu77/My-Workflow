@@ -4,7 +4,7 @@ import {
   APPEARANCE_MATERIALS,
   APPEARANCE_PALETTES
 } from "./constants.js";
-import { buildPixelMosaicTail } from "../visual-primitives.js";
+import { buildCornerReticles, buildPixelMosaicTail } from "../visual-primitives.js";
 
 /**
  * Inline Appearance Drawer renderer (Surface Material, Background Effect, Neutral Palette).
@@ -77,9 +77,10 @@ export function createAppearanceRenderer({ el, doc, controller }) {
     return el(
       "section",
       {
-        className: "omt-group omt-drawer appearance-drawer",
+        className: "omt-group omt-drawer appearance-drawer hw-reticle-host",
         "aria-label": "外观与材质设置"
       },
+      buildCornerReticles(doc, { tone: "accent" }),
       el(
         "div",
         { className: "omt-tile omt-drawer-head-tile" },
@@ -99,13 +100,14 @@ export function createAppearanceRenderer({ el, doc, controller }) {
           { className: "omt-tile-aside" },
           el("button", {
             type: "button",
-            className: "btn btn-sm",
+            className: "btn btn-sm hw-key",
             "data-focus-key": "appearance:close",
             textContent: "收起",
             onclick: () => controller.toggleAppearanceDrawer(false)
           })
         )
       ),
+      el("div", { className: "hw-px-rule", "aria-hidden": "true" }),
       el(
         "div",
         { className: "appearance-grid" },
@@ -113,13 +115,13 @@ export function createAppearanceRenderer({ el, doc, controller }) {
           "div",
           { className: "field-group" },
           el("span", { className: "field-label", textContent: "表面材质" }),
-          el("div", { className: "omt-seg-grid" }, materialButtons)
+          el("div", { className: "omt-seg-grid hw-seg-rail" }, materialButtons)
         ),
         el(
           "div",
           { className: "field-group" },
           el("span", { className: "field-label", textContent: "背景氛围" }),
-          el("div", { className: "omt-seg-grid" }, bgButtons)
+          el("div", { className: "omt-seg-grid hw-seg-rail" }, bgButtons)
         )
       ),
       el(

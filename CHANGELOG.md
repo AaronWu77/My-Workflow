@@ -2,6 +2,18 @@
 
 All notable changes to **My Workflow** are documented here.
 
+## [3.3] - 2026-12-25
+
+### Fixed
+
+- **`native_http_chat` Budgets, Pagination, Graceful Wrap-Up & Plan Snapshot Gate (`scripts/lib/http-chat-engine.mjs`, `scripts/codex-audit.mjs`)**: Expanded exploration budgets to `120` tool calls / `60` turns / `8 MiB` context (`128` write tool calls / `60` write turns), upgraded `read_file` pagination to `800` lines / `64 KiB` byte-accurate UTF-8 slicing (rejecting continuation-byte offsets), added graceful read-only wrap-up when budgets or the `90s` deadline reserve are reached, enforced atomic batch preflight checks for write-mode tool calls, and added the fail-closed `detectUninspectedPlanReview` gate for non-inlined plan reviews.
+
+### Changed
+
+- **Hardware Pixel UI Overhaul (`mcp/ui/hardware.css`, `mcp/ui/visual-primitives.js`, `mcp/ui/app.js`, `mcp/ui/styles.css`, `mcp/ui/settings*`, `mcp/build-ui.mjs`)**: Unified Right Sidecar and Settings Control Center with a precision hardware-instrument pixel design language — outer `6px` `.hw-pane` precision chassis framed by 4-corner aiming reticles (`--hw-body-pad: 8px`, `4px` at `<= 420px`) with clipped absolute background canvases and matching initial loading skeleton; strict `<= 6px` `border-radius` hierarchy across `hardware.css`, `styles.css`, and `settings.css` (zero `>= 7px`, `999px`, or `%` radii); shared 5×5 dot-matrix pixel icon system (`PX_ICONS` / `buildPxIcon`, zero smooth-stroke or Unicode action glyphs) paired with tactile `.hw-key` keycaps and 8-step mechanical icon spin (`@keyframes hw-px-spin`, `steps(8, end)`) including explicit `st.syncing` binding on `.picker-refresh-btn` and distinct dialog close/model-removal labels; persistent keyed Canvas 2D 4-row optical LED meter engine (`OPTICAL_LED_PALETTES`, `paintOpticalLedMeter`, `createOpticalMeterManager`) inside fixed-height `.hw-meter-bezel.led-fader-shell` bezels (`24px` / `20px` `.sm`, DPR `>= 2`, critically-damped spring catch-up, in-place `ResizeObserver` repaints, `data-theme`/`data-palette` `MutationObserver`, Forced Colors system colors, mid-animation Reduced Motion snapping, and hidden-tab `beforematch` reveal) replacing legacy SVG dot-matrix meters; inverted solid active tabs (`--hw-primary-bg` / `--hw-primary-fg`) with Forced Colors bottom indicators; `.hw-px-rule` hardware dividers, `7px` square `.hw-led-sq` indicators (dark-only glow), stepped mono tags, 4-option WAI-ARIA review policy radio groups with immutable focus keys, clickable 3-cell Sidecar KPI strip, and the Settings Hardware Config Matrix for appearance controls.
+- **README & Previews Updated (`README.md`, `README.zh-CN.md`, `assets/preview-dark.png`, `assets/preview-light.png`)**: Refreshed bilingual README documentation, release badges, and Dark/Light composite UI previews to showcase the `v3.3` hardware pixel chassis, 5×5 pixel icons, Canvas 2D optical LED meters, and expanded HTTP chat runtime.
+- **Release bumped to `v3.3`** (`3.3.0` package SemVer across `package.json`, `package-lock.json`, `plugin.json`, `mcp/server.mjs`, `sidecars/workflow_panel/server-core.mjs`, `mcp/ui/app.js`, and `mcp/ui/settings.js`).
+
 ## [3.2] - 2026-12-24
 
 ### Added

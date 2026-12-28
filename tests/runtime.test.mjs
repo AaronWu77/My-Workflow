@@ -30,12 +30,21 @@ import {
   HTTP_CHAT_READ_TOOLS,
   HTTP_CHAT_TOOLS,
   HTTP_CHAT_WRITE_TOOLS,
+  MAX_CONTEXT_BYTES,
+  MAX_READ_LINES,
+  MAX_READ_OUTPUT_BYTES,
+  MAX_TOOL_CALLS,
+  MAX_TURNS,
+  MAX_WRITE_TOOL_CALLS,
+  MAX_WRITE_TURNS,
+  WRAP_UP_TIME_RESERVE_MS,
   createWorkspaceAccessGuard,
   executeHttpChatJob,
   executeWorkspaceTool,
   readRegularUtf8FileBounded,
   shouldSendReasoningEffort
 } from "../scripts/lib/http-chat-engine.mjs";
+import { detectUninspectedCodeReview, detectUninspectedPlanReview } from "../scripts/codex-audit.mjs";
 import {
   adoptPreallocatedJob,
   cancelJobById,
@@ -558,7 +567,7 @@ test("createWorkspaceAccessGuard & 4 read-only tools reject NUL, symlink jailbre
 
   fs.writeFileSync(path.join(workspace, "app.js"), "const key = 'sk-secret-value-123456';\nconsole.log(key);\n", "utf8");
   fs.writeFileSync(path.join(workspace, "bin.dat"), Buffer.from([0x41, 0x00, 0x42]));
-  const bigLines = Array.from({ length: 450 }, (_, i) => `line-${i + 1}`).join("\n");
+  const bigLines = Array.from({ length: 850 }, (_, i) => `line-${i + 1}`).join("\n");
   fs.writeFileSync(path.join(workspace, "big.txt"), bigLines, "utf8");
 
   let symlinkCreated = false;
@@ -608,7 +617,7 @@ test("createWorkspaceAccessGuard & 4 read-only tools reject NUL, symlink jailbre
   const planRead = executeWorkspaceTool("read_file", { path: path.join(extraRoot, "plan.md") }, toolCtx);
   assert.ok(planRead.content.includes("# Plan"));
 
-  // Secret redacted & 400-line cap enforced & binary rejected
+  // Secret redacted & 800-line cap enforced & binary rejected
   const appRead = executeWorkspaceTool("read_file", { path: "app.js" }, toolCtx);
   assert.equal(appRead.content.includes("sk-secret-value-123456"), false);
   assert.ok(appRead.content.includes("[REDACTED]"));
@@ -617,7 +626,7 @@ test("createWorkspaceAccessGuard & 4 read-only tools reject NUL, symlink jailbre
   assert.match(binRead.error, /binary/i);
 
   const bigRead = executeWorkspaceTool("read_file", { path: "big.txt" }, toolCtx);
-  assert.equal(bigRead.endLine, 400);
+  assert.equal(bigRead.endLine, 800);
   assert.equal(bigRead.truncated, true);
 
   const searchRes = executeWorkspaceTool("search_text", { query: "sk-secret-value" }, toolCtx);
@@ -2761,7 +2770,9 @@ test("v2.1.0 http-chat workspaceInspection telemetry excludes list_dir, extraRea
     inspected: false,
     successfulReads: 0,
     failedReads: 0,
-    inspectedPaths: []
+    inspectedPaths: [],
+    readFiles: [fs.realpathSync(planPath)],
+    fullyReadFiles: [fs.realpathSync(planPath)]
   });
 
   // 2. In-workspace failures (missing file + file-as-dir ENOTDIR path + non-git git_diff) => failedReads incremented without crashing job
@@ -2774,7 +2785,9 @@ test("v2.1.0 http-chat workspaceInspection telemetry excludes list_dir, extraRea
     inspected: false,
     successfulReads: 0,
     failedReads: 3,
-    inspectedPaths: []
+    inspectedPaths: [],
+    readFiles: [],
+    fullyReadFiles: []
   });
 
   // 3. Valid workspace read + non-empty workspace search (with external read still excluded from inspectedPaths)
@@ -2801,7 +2814,9 @@ test("v2.1.0 http-chat workspaceInspection telemetry excludes list_dir, extraRea
       inspected: false,
       successfulReads: 0,
       failedReads: 0,
-      inspectedPaths: []
+      inspectedPaths: [],
+      readFiles: [],
+      fullyReadFiles: []
     });
 
     fs.writeFileSync(path.join(workspace, "src", "a.js"), "export const hello = 'updated';\n", "utf8");
@@ -4113,5 +4128,2030 @@ test("v3.0.0 storage: read-only scan/dryRun, state.lock protection, all state jo
     });
     assert.ok(Date.now() - startMs >= 90, `recordCodingSliceResult(${result}) must wait for jobs-retention.lock`);
   }
+});
+
+// =============================================================================
+// http-chat-budget: Constants, Byte-Safe Pagination, Graceful Wrap-Up,
+// Context Ceiling, Atomic Write Preflight & Fail-Closed Staged Plan Gate
+// =============================================================================
+
+function makeHttpTestProvider(overrides = {}) {
+  return {
+    id: "budget-test",
+    label: "Budget Test",
+    baseUrl: "https://budget.relay.example/v1",
+    wireApi: "chat",
+    retryPolicy: "default",
+    engine: "native_http_chat",
+    ...overrides
+  };
+}
+
+function makeHttpTestJob(id, workspace, ctx, provider, extra = {}) {
+  createJob(
+    {
+      id,
+      kind: "task",
+      cwd: workspace,
+      providerId: provider.id,
+      providerLabel: provider.label,
+      baseUrl: provider.baseUrl,
+      engine: "native_http_chat",
+      model: extra.model || "deepseek-v4-pro",
+      effort: extra.effort ?? null,
+      sandbox: extra.sandbox || "read-only",
+      status: "starting",
+      createdAt: new Date().toISOString()
+    },
+    ctx
+  );
+  return readMeta(id, ctx);
+}
+
+function jsonResp(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" }
+  });
+}
+
+function toolCallMsg(calls, extra = {}) {
+  return {
+    choices: [
+      {
+        finish_reason: extra.finish_reason ?? "tool_calls",
+        message: {
+          role: "assistant",
+          content: extra.content ?? "",
+          ...(extra.reasoning_content !== undefined ? { reasoning_content: extra.reasoning_content } : {}),
+          ...(extra.reasoning_details !== undefined ? { reasoning_details: extra.reasoning_details } : {}),
+          tool_calls: calls.map((tc, i) => ({
+            id: tc.id ?? `tc_${i + 1}`,
+            type: "function",
+            function: {
+              name: tc.name,
+              arguments: typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args)
+            }
+          }))
+        }
+      }
+    ],
+    ...(extra.usage ? { usage: extra.usage } : {})
+  };
+}
+
+function finalMsg(content, extra = {}) {
+  return {
+    choices: [
+      {
+        finish_reason: extra.finish_reason ?? "stop",
+        message: {
+          role: "assistant",
+          content,
+          ...(extra.tool_calls ? { tool_calls: extra.tool_calls } : {})
+        }
+      }
+    ],
+    ...(extra.usage ? { usage: extra.usage } : {})
+  };
+}
+
+function readJsonl(logPath) {
+  return fs
+    .readFileSync(logPath, "utf8")
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+test("http-chat-budget group 1: expanded constants and byte-safe read_file line & UTF-8 byte_offset pagination", () => {
+  assert.equal(MAX_TURNS, 60);
+  assert.equal(MAX_TOOL_CALLS, 120);
+  assert.equal(MAX_WRITE_TURNS, 60);
+  assert.equal(MAX_WRITE_TOOL_CALLS, 128);
+  assert.equal(MAX_READ_LINES, 800);
+  assert.equal(MAX_READ_OUTPUT_BYTES, 65536);
+  assert.equal(MAX_CONTEXT_BYTES, 8 * 1024 * 1024);
+  assert.equal(WRAP_UP_TIME_RESERVE_MS, 90_000);
+
+  const readToolDef = HTTP_CHAT_READ_TOOLS.find((t) => t.function.name === "read_file");
+  assert.match(readToolDef.function.description, /800 lines \/ 64 KiB/);
+  assert.equal(readToolDef.function.parameters.properties.byte_offset.type, "integer");
+  const searchToolDef = HTTP_CHAT_READ_TOOLS.find((t) => t.function.name === "search_text");
+  assert.match(searchToolDef.function.description, /100 hits/);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mw-budget-g1-"));
+  try {
+    const ws = path.join(root, "ws");
+    fs.mkdirSync(ws, { recursive: true });
+    // 800 lines x 200 ASCII chars (> 160 KiB total -> byte-truncated across multiple pages)
+    const lines800 = Array.from({ length: 800 }, (_, i) => `L${String(i + 1).padStart(4, "0")}_${"x".repeat(194)}`);
+    assert.ok(lines800.every((l) => l.length === 200));
+    fs.writeFileSync(path.join(ws, "many.txt"), lines800.join("\n"), "utf8");
+
+    // Single >64 KiB line with multibyte UTF-8 (CJK + emoji), followed by line 2
+    const mbChunk = "中A😀b0123456789"; // 19 UTF-8 bytes
+    const bigLine = mbChunk.repeat(4000); // 76,000 bytes (> 64 KiB)
+    fs.writeFileSync(path.join(ws, "bigline.txt"), `${bigLine}\nSECOND_LINE\n`, "utf8");
+
+    const guard = createWorkspaceAccessGuard({ cwd: ws, storeDir: path.join(root, "store") });
+    const toolCtx = { guard, secrets: [], inspectedPaths: new Set(), inspection: { successfulReadCount: 0, failedReadCount: 0 } };
+
+    // Paginate 800-line file
+    const collected = [];
+    let startLine = 1;
+    let pages = 0;
+    for (;;) {
+      const page = executeWorkspaceTool("read_file", { path: "many.txt", start_line: startLine }, toolCtx);
+      assert.equal(page.error, undefined);
+      assert.equal(page.startLine, startLine);
+      assert.equal(page.totalLines, 800);
+      if (pages === 0) {
+        assert.ok(page.endLine < 800);
+        assert.equal(page.truncated, true);
+        assert.equal(page.nextStartLine, page.endLine + 1);
+      }
+      const pageLines = page.content.split("\n");
+      assert.equal(pageLines.length, page.endLine - page.startLine + 1);
+      collected.push(...pageLines);
+      pages++;
+      if (!page.truncated) {
+        assert.equal(page.nextStartLine, null);
+        break;
+      }
+      assert.equal(page.nextStartLine, page.endLine + 1);
+      startLine = page.nextStartLine;
+    }
+    assert.ok(pages >= 3);
+    assert.deepEqual(
+      collected,
+      lines800.map((l, i) => `${i + 1}: ${l}`)
+    );
+
+    // Paginate single >64 KiB multibyte line via byte_offset
+    const p1 = executeWorkspaceTool("read_file", { path: "bigline.txt", start_line: 1 }, toolCtx);
+    assert.equal(p1.error, undefined);
+    assert.equal(p1.endLine, 1);
+    assert.equal(p1.truncated, true);
+    assert.equal(p1.nextStartLine, 1);
+    assert.ok(Number.isInteger(p1.nextByteOffset) && p1.nextByteOffset > 0);
+    assert.equal(p1.content.includes("\uFFFD"), false);
+
+    // Continuation byte rejection
+    assert.match(
+      executeWorkspaceTool("read_file", { path: "bigline.txt", start_line: 1, byte_offset: -1 }, toolCtx).error,
+      /non-negative integer/
+    );
+    assert.match(
+      executeWorkspaceTool("read_file", { path: "bigline.txt", start_line: 1, byte_offset: 1.5 }, toolCtx).error,
+      /non-negative integer/
+    );
+    assert.match(
+      executeWorkspaceTool("read_file", { path: "bigline.txt", start_line: 1, byte_offset: 4 }, toolCtx).error,
+      /continuation byte/
+    );
+
+    const p2 = executeWorkspaceTool(
+      "read_file",
+      { path: "bigline.txt", start_line: p1.nextStartLine, byte_offset: p1.nextByteOffset },
+      toolCtx
+    );
+    assert.equal(p2.error, undefined);
+    assert.equal(p2.endLine, 1);
+    assert.equal(p2.nextByteOffset, undefined);
+    assert.equal(p2.truncated, true);
+    assert.equal(p2.nextStartLine, 2);
+    assert.equal(p2.content.includes("\uFFFD"), false);
+    assert.equal(p1.content + p2.content, `1: ${bigLine}`);
+
+    const p3 = executeWorkspaceTool("read_file", { path: "bigline.txt", start_line: 2 }, toolCtx);
+    assert.equal(p3.content, "2: SECOND_LINE\n3: ");
+    assert.equal(p3.truncated, false);
+    assert.equal(p3.nextStartLine, null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("http-chat-budget group 2: low-budget warnings (tool-call & turn-only), reasoning echo & role alternation", async (t) => {
+  const { workspace, ctx } = makeCtx(t, "mw-budget-g2-");
+  fs.writeFileSync(path.join(workspace, "a.txt"), "alpha\n", "utf8");
+  const provider = makeHttpTestProvider({ baseUrl: "https://api.deepseek.example/v1" });
+
+  // Case A: tool-call threshold warning (maxToolCalls=5 -> warnThreshold=1 -> call 4 warns)
+  const jobA = makeHttpTestJob("job-g2-calls", workspace, ctx, provider);
+  const seenA = [];
+  let turnA = 0;
+  const resA = await executeHttpChatJob(
+    jobA,
+    { provider, options: { model: "deepseek-v4-pro", prompt: "check", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxToolCalls: 5,
+      maxTurns: 20,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        seenA.push(body);
+        turnA++;
+        if (turnA === 1) {
+          return jsonResp(
+            toolCallMsg(
+              [
+                { id: "c1", name: "read_file", args: { path: "a.txt" } },
+                { id: "c2", name: "read_file", args: { path: "a.txt" } },
+                { id: "c3", name: "read_file", args: { path: "a.txt" } },
+                { id: "c4", name: "read_file", args: { path: "a.txt" } }
+              ],
+              {
+                reasoning_content: "thinking step 1",
+                reasoning_details: [{ type: "thinking", text: "det-1" }]
+              }
+            )
+          );
+        }
+        return jsonResp(finalMsg("All done."));
+      }
+    }
+  );
+  assert.equal(resA.code, 0);
+  const msgsTurn2 = seenA[1].messages;
+  const echoedAsst = msgsTurn2.find((m) => m.role === "assistant" && Array.isArray(m.tool_calls));
+  assert.equal(echoedAsst.reasoning_content, "thinking step 1");
+  assert.deepEqual(echoedAsst.reasoning_details, [{ type: "thinking", text: "det-1" }]);
+  assert.deepEqual(
+    msgsTurn2.map((m) => m.role),
+    ["system", "user", "assistant", "tool", "tool", "tool", "tool"]
+  );
+  const nonLastTool = JSON.parse(msgsTurn2[3].content);
+  const lastTool = JSON.parse(msgsTurn2[6].content);
+  assert.equal(nonLastTool._budget_warning, undefined);
+  assert.equal(lastTool._budget_warning.remainingToolCalls, 1);
+
+  // Case B: turn-only threshold warning (maxTurns=3, maxToolCalls=100 -> turn 1 leaves 2 turns <= 2)
+  const jobB = makeHttpTestJob("job-g2-turns", workspace, ctx, provider);
+  const seenB = [];
+  let turnB = 0;
+  const resB = await executeHttpChatJob(
+    jobB,
+    { provider, options: { model: "deepseek-v4-pro", prompt: "check", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxToolCalls: 100,
+      maxTurns: 3,
+      fetchImpl: async (_url, init) => {
+        seenB.push(JSON.parse(init.body));
+        turnB++;
+        if (turnB === 1) {
+          return jsonResp(toolCallMsg([{ id: "t1", name: "read_file", args: { path: "a.txt" } }]));
+        }
+        return jsonResp(finalMsg("Done quickly."));
+      }
+    }
+  );
+  assert.equal(resB.code, 0);
+  const lastToolB = JSON.parse(seenB[1].messages[seenB[1].messages.length - 1].content);
+  assert.equal(lastToolB._budget_warning.remainingTurns, 2);
+  assert.equal(lastToolB._budget_warning.remainingToolCalls, 99);
+});
+
+test("http-chat-budget group 3: exact exhaustion, parallel overflow skip, usage accumulation, clean session & R2 resume", async (t) => {
+  const { workspace, ctx } = makeCtx(t, "mw-budget-g3-");
+  fs.writeFileSync(path.join(workspace, "a.txt"), "hello world\n", "utf8");
+  const provider = makeHttpTestProvider();
+
+  // Part A: Exact exhaustion (3 === 3) triggers wrap-up
+  const jobExact = makeHttpTestJob("job-g3-exact", workspace, ctx, provider);
+  const exactReqs = [];
+  const resExact = await executeHttpChatJob(
+    jobExact,
+    { provider, options: { model: "m1", prompt: "review", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxToolCalls: 3,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        exactReqs.push(body);
+        if (exactReqs.length === 1) {
+          return jsonResp(
+            toolCallMsg([
+              { id: "e1", name: "read_file", args: { path: "a.txt" } },
+              { id: "e2", name: "read_file", args: { path: "a.txt" } },
+              { id: "e3", name: "read_file", args: { path: "a.txt" } }
+            ])
+          );
+        }
+        assert.equal(body.tools, undefined);
+        return jsonResp(finalMsg("VERDICT: PASS"));
+      }
+    }
+  );
+  assert.equal(resExact.code, 0);
+  assert.deepEqual(resExact.finished.toolBudget, {
+    toolCallsUsed: 3,
+    maxToolCalls: 3,
+    turnsUsed: 1,
+    maxTurns: MAX_TURNS,
+    wrapUpAttempted: true,
+    wrapUpCompleted: true,
+    stopReason: "tool_budget"
+  });
+
+  // Part B: Parallel overflow (5 > 3), usage accumulation, JSONL, clean session.json, and R2 resume
+  const jobOver = makeHttpTestJob("job-g3-over", workspace, ctx, provider);
+  const overReqs = [];
+  const resOver = await executeHttpChatJob(
+    jobOver,
+    { provider, options: { model: "m1", prompt: "review round 1", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxToolCalls: 3,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        overReqs.push(body);
+        if (overReqs.length === 1) {
+          return jsonResp(
+            toolCallMsg(
+              [
+                { id: "p1", name: "read_file", args: { path: "a.txt" } },
+                { id: "p2", name: "read_file", args: { path: "a.txt" } },
+                { id: "p3", name: "read_file", args: { path: "a.txt" } },
+                { id: "p4", name: "read_file", args: { path: "a.txt" } },
+                { id: "p5", name: "read_file", args: { path: "a.txt" } }
+              ],
+              { usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } }
+            )
+          );
+        }
+        assert.equal(body.tools, undefined);
+        return jsonResp(
+          finalMsg("Round 1 wrapped up.", {
+            usage: { prompt_tokens: 150, completion_tokens: 30 }
+          })
+        );
+      }
+    }
+  );
+  assert.equal(resOver.code, 0);
+  assert.equal(overReqs.length, 2);
+  const wrapMsgs = overReqs[1].messages;
+  const toolMsgs = wrapMsgs.filter((m) => m.role === "tool");
+  assert.equal(toolMsgs.length, 5);
+  assert.equal(JSON.parse(toolMsgs[0].content).error, undefined);
+  assert.equal(JSON.parse(toolMsgs[2].content).error, undefined);
+  assert.equal(toolMsgs[3].tool_call_id, "p4");
+  assert.match(JSON.parse(toolMsgs[3].content).error, /Budget or deadline reached/);
+  assert.equal(toolMsgs[4].tool_call_id, "p5");
+  assert.match(JSON.parse(toolMsgs[4].content).error, /Budget or deadline reached/);
+  assert.equal(resOver.finished.workspaceInspection.successfulReads, 3);
+  assert.equal(resOver.finished.workspaceInspection.failedReads, 0);
+  assert.deepEqual(resOver.finished.tokens, {
+    input: 250,
+    cachedInput: null,
+    output: 50,
+    total: 300,
+    tokensKnown: true
+  });
+
+  const events = readJsonl(jobPaths("job-g3-over", ctx).log);
+  assert.equal(events.filter((e) => e.type === "item.completed" && e.item?.type === "agent_message").length, 1);
+  const tokenEvents = events.filter((e) => e.type === "event_msg" && e.payload?.type === "token_count");
+  assert.equal(tokenEvents.length, 2);
+  assert.equal(tokenEvents[1].payload.info.total_token_usage.input_tokens, 250);
+  assert.equal(tokenEvents[1].payload.info.total_token_usage.output_tokens, 50);
+
+  const sess1 = readSession("job-g3-over", ctx);
+  assert.equal(sess1.messages.length, 2);
+  assert.equal(sess1.messages.some((m) => /Tools are now disabled/.test(m.content)), false);
+
+  // Resume Round 2 via parentJobId
+  const jobR2 = makeHttpTestJob("job-g3-r2", workspace, ctx, provider);
+  const r2Reqs = [];
+  const resR2 = await executeHttpChatJob(
+    jobR2,
+    {
+      provider,
+      options: { model: "m1", prompt: "review round 2", parentJobId: "job-g3-over", sandbox: "read-only" },
+      secrets: []
+    },
+    "sk-test",
+    ctx,
+    {
+      fetchImpl: async (_url, init) => {
+        r2Reqs.push(JSON.parse(init.body));
+        return jsonResp(finalMsg("Round 2 OK."));
+      }
+    }
+  );
+  assert.equal(resR2.code, 0);
+  assert.equal(r2Reqs[0].messages.some((m) => /Tools are now disabled/.test(m.content)), false);
+  assert.equal(r2Reqs[0].messages.some((m) => m.content === "Round 1 wrapped up."), true);
+});
+
+test("http-chat-budget group 4: exact context ceiling, zero-spare-byte boundaries & deferred multi-path inspection", async (t) => {
+  const { root, workspace, ctx } = makeCtx(t, "mw-budget-g4-");
+  const provider = makeHttpTestProvider();
+  fs.writeFileSync(path.join(workspace, "f1.txt"), "NEEDLE_MULTI one\n", "utf8");
+  fs.writeFileSync(path.join(workspace, "f2.txt"), "NEEDLE_MULTI two\n", "utf8");
+  fs.writeFileSync(path.join(workspace, "f3.txt"), "NEEDLE_MULTI three\n", "utf8");
+  fs.writeFileSync(path.join(workspace, "big.txt"), "B".repeat(50_000), "utf8");
+
+  // Helper that strictly rejects any request > maxContextBytes
+  const makeStrictFetch = (maxBytes, handler) => async (_url, init) => {
+    const bytes = Buffer.byteLength(init.body, "utf8");
+    assert.ok(bytes <= maxBytes, `Request bytes ${bytes} exceeded maxContextBytes ${maxBytes}`);
+    return handler(JSON.parse(init.body), bytes);
+  };
+
+  // A. Oversized git_diff triggers context_budget wrap-up while keeping every request <= maxContextBytes
+  const gitInit = spawnSync("git", ["init"], { cwd: workspace, encoding: "utf8" });
+  if (gitInit.status === 0) {
+    spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: workspace });
+    spawnSync("git", ["config", "user.name", "Test"], { cwd: workspace });
+    fs.writeFileSync(path.join(workspace, "diff.txt"), "v1\n", "utf8");
+    spawnSync("git", ["add", "diff.txt"], { cwd: workspace });
+    spawnSync("git", ["commit", "-m", "init"], { cwd: workspace });
+    fs.writeFileSync(path.join(workspace, "diff.txt"), "D".repeat(140_000) + "\n", "utf8");
+
+    const maxBytesDiff = 20_000;
+    const jobDiff = makeHttpTestJob("job-g4-diff", workspace, ctx, provider);
+    let step = 0;
+    const resDiff = await executeHttpChatJob(
+      jobDiff,
+      { provider, options: { model: "m1", prompt: "diff", sandbox: "read-only" }, secrets: [] },
+      "sk-test",
+      ctx,
+      {
+        maxContextBytes: maxBytesDiff,
+        fetchImpl: makeStrictFetch(maxBytesDiff, (body) => {
+          step++;
+          if (step === 1) return jsonResp(toolCallMsg([{ id: "d1", name: "git_diff", args: { file_path: "diff.txt" } }]));
+          assert.equal(body.tools, undefined);
+          return jsonResp(finalMsg("Wrapped after oversized diff."));
+        })
+      }
+    );
+    assert.equal(resDiff.code, 0);
+    assert.equal(resDiff.finished.toolBudget.stopReason, "context_budget");
+    assert.equal(resDiff.finished.workspaceInspection.successfulReads, 0);
+  }
+
+  // B. Parallel read overshoot + 128-char tool_call_id + _budget_warning stays <= maxContextBytes
+  const longId1 = "id_" + "x".repeat(125);
+  const longId2 = "id_" + "y".repeat(125);
+  const maxBytesPar = 10_000;
+  const jobPar = makeHttpTestJob("job-g4-par", workspace, ctx, provider);
+  let stepPar = 0;
+  const resPar = await executeHttpChatJob(
+    jobPar,
+    { provider, options: { model: "m1", prompt: "read", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxContextBytes: maxBytesPar,
+      maxToolCalls: 2,
+      fetchImpl: makeStrictFetch(maxBytesPar, (body) => {
+        stepPar++;
+        if (stepPar === 1) {
+          return jsonResp(
+            toolCallMsg([
+              { id: longId1, name: "read_file", args: { path: "f1.txt" } },
+              { id: longId2, name: "read_file", args: { path: "big.txt" } }
+            ])
+          );
+        }
+        assert.equal(body.tools, undefined);
+        return jsonResp(finalMsg("Kept first read, omitted second."));
+      })
+    }
+  );
+  assert.equal(resPar.code, 0);
+  assert.equal(resPar.finished.toolBudget.stopReason, "context_budget");
+  assert.equal(resPar.finished.workspaceInspection.successfulReads, 1);
+  assert.deepEqual(resPar.finished.workspaceInspection.inspectedPaths, ["f1.txt"]);
+
+  // C. Oversized resumed history skips straight to wrap-up when tools=null + WRAP_UP fits
+  const parentDir = jobPaths("job-g4-parent", ctx).dir;
+  fs.mkdirSync(parentDir, { recursive: true });
+  createJob(
+    {
+      id: "job-g4-parent",
+      kind: "task",
+      cwd: workspace,
+      providerId: provider.id,
+      baseUrl: provider.baseUrl,
+      engine: "native_http_chat",
+      model: "m1",
+      status: "completed"
+    },
+    ctx
+  );
+  fs.writeFileSync(
+    jobPaths("job-g4-parent", ctx).session,
+    JSON.stringify({
+      version: 1,
+      jobId: "job-g4-parent",
+      sessionId: "sess-g4",
+      providerId: provider.id,
+      baseUrl: provider.baseUrl,
+      model: "m1",
+      kind: "task",
+      cwd: path.resolve(workspace),
+      inspectedPaths: ["f1.txt"],
+      messages: [{ role: "user", content: "H".repeat(8000) }, { role: "assistant", content: "prev ok" }]
+    })
+  );
+  // Pre-measure wrap-up fits while tools=HTTP_CHAT_READ_TOOLS does not (tools adds ~1.5-2 KiB)
+  const maxBytesResume = 9500;
+  const jobRes = makeHttpTestJob("job-g4-resume", workspace, ctx, provider);
+  const resReqs = [];
+  const resResume = await executeHttpChatJob(
+    jobRes,
+    { provider, options: { model: "m1", prompt: "continue", parentJobId: "job-g4-parent", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxContextBytes: maxBytesResume,
+      fetchImpl: makeStrictFetch(maxBytesResume, (body) => {
+        resReqs.push(body);
+        assert.equal(body.tools, undefined);
+        return jsonResp(finalMsg("Skipped straight to wrap-up."));
+      })
+    }
+  );
+  assert.equal(resResume.code, 0);
+  assert.equal(resReqs.length, 1);
+  assert.equal(resResume.finished.toolBudget.stopReason, "context_budget");
+  assert.equal(resResume.finished.toolBudget.turnsUsed, 0);
+
+  // D. Exact-fit (0 spare bytes) across counter-width (9 -> 10) and stopReason transitions
+  const probeJob = makeHttpTestJob("job-g4-probe", workspace, ctx, provider);
+  let capturedWrapBytes = 0;
+  let probeTurn = 0;
+  const probeRes = await executeHttpChatJob(
+    probeJob,
+    { provider, options: { model: "m1", prompt: "exact-fit", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxToolCalls: 10,
+      fetchImpl: async (_url, init) => {
+        probeTurn++;
+        const bytes = Buffer.byteLength(init.body, "utf8");
+        if (probeTurn === 1) {
+          return jsonResp(
+            toolCallMsg(
+              Array.from({ length: 10 }, (_, i) => ({ id: `x${i + 1}`, name: "read_file", args: { path: "f1.txt" } }))
+            )
+          );
+        }
+        capturedWrapBytes = bytes;
+        return jsonResp(finalMsg("probe ok"));
+      }
+    }
+  );
+  assert.equal(probeRes.code, 0);
+  // Re-run with maxContextBytes === EXACT capturedWrapBytes (0 spare bytes!)
+  const exactJob = makeHttpTestJob("job-g4-zero-spare", workspace, ctx, provider);
+  let exactTurn = 0;
+  const exactRes = await executeHttpChatJob(
+    exactJob,
+    { provider, options: { model: "m1", prompt: "exact-fit", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxContextBytes: capturedWrapBytes,
+      maxToolCalls: 10,
+      fetchImpl: makeStrictFetch(capturedWrapBytes, (body, bytes) => {
+        exactTurn++;
+        if (exactTurn === 1) {
+          return jsonResp(
+            toolCallMsg(
+              Array.from({ length: 10 }, (_, i) => ({ id: `x${i + 1}`, name: "read_file", args: { path: "f1.txt" } }))
+            )
+          );
+        }
+        assert.equal(bytes, capturedWrapBytes);
+        assert.equal(body.tools, undefined);
+        return jsonResp(finalMsg("zero-spare ok"));
+      })
+    }
+  );
+  assert.equal(exactRes.code, 0);
+  assert.equal(exactRes.finished.workspaceInspection.successfulReads, 10);
+  assert.equal(exactRes.finished.toolBudget.stopReason, "tool_budget");
+
+  // Same exact byte ceiling (0 spare bytes) after admitting all 10 results, transitioning to deadline_reserve right after tool 10
+  const exactDlJob = makeHttpTestJob("job-g4-zero-dl", workspace, ctx, provider);
+  let exactDlTurn = 0;
+  let capturedDlWrapBody = null;
+  let capturedDlWrapBytes = 0;
+  const origRealpathDl = fs.realpathSync;
+  let dlReadCount = 0;
+  fs.realpathSync = (...args) => {
+    const out = origRealpathDl(...args);
+    if (String(args[0]).endsWith("f1.txt")) {
+      dlReadCount++;
+      if (dlReadCount === 10) {
+        const start = Date.now();
+        while (Date.now() - start < 220) {
+          // cross explorationDeadlineMs right as the 10th tool completes, with plenty of jobTimeoutMs left for wrap-up
+        }
+      }
+    }
+    return out;
+  };
+  let exactDlRes;
+  try {
+    exactDlRes = await executeHttpChatJob(
+      exactDlJob,
+      { provider, options: { model: "m1", prompt: "exact-fit", sandbox: "read-only" }, secrets: [] },
+      "sk-test",
+      ctx,
+      {
+        maxContextBytes: capturedWrapBytes,
+        maxToolCalls: 12,
+        jobTimeoutMs: 4000,
+        wrapUpReserveMs: 3850,
+        fetchImpl: makeStrictFetch(capturedWrapBytes, (body, bytes) => {
+          exactDlTurn++;
+          if (exactDlTurn === 1) {
+            return jsonResp(
+              toolCallMsg(
+                Array.from({ length: 10 }, (_, i) => ({ id: `x${i + 1}`, name: "read_file", args: { path: "f1.txt" } }))
+              )
+            );
+          }
+          capturedDlWrapBody = body;
+          capturedDlWrapBytes = bytes;
+          assert.equal(body.tools, undefined);
+          return jsonResp(finalMsg("dl wrap ok"));
+        })
+      }
+    );
+  } finally {
+    fs.realpathSync = origRealpathDl;
+  }
+  assert.equal(exactDlRes.code, 0);
+  assert.equal(exactDlTurn, 2);
+  assert.equal(capturedDlWrapBytes, capturedWrapBytes);
+  assert.deepEqual(
+    capturedDlWrapBody.messages.filter((m) => m.role === "tool").map((m) => m.tool_call_id),
+    Array.from({ length: 10 }, (_, i) => `x${i + 1}`)
+  );
+  assert.equal(exactDlRes.finished.workspaceInspection.successfulReads, 10);
+  assert.equal(exactDlRes.finished.toolBudget.stopReason, "deadline_reserve");
+
+  // E. Multi-file search_text (3 workspace hits): admitted retains all 3; omitted retains 0
+  const searchOkJob = makeHttpTestJob("job-g4-search-ok", workspace, ctx, provider);
+  let sOk = 0;
+  const searchOkRes = await executeHttpChatJob(
+    searchOkJob,
+    { provider, options: { model: "m1", prompt: "search", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      fetchImpl: async () => {
+        sOk++;
+        if (sOk === 1) return jsonResp(toolCallMsg([{ id: "s1", name: "search_text", args: { query: "NEEDLE_MULTI" } }]));
+        return jsonResp(finalMsg("found 3"));
+      }
+    }
+  );
+  assert.equal(searchOkRes.code, 0);
+  assert.equal(searchOkRes.finished.workspaceInspection.successfulReads, 1);
+  assert.deepEqual([...searchOkRes.finished.workspaceInspection.inspectedPaths].sort(), ["f1.txt", "f2.txt", "f3.txt"]);
+
+  // Omit search_text via tight context ceiling (add extra hits so serialized search result exceeds 3200 bytes while Turn 1 fits)
+  fs.writeFileSync(
+    path.join(workspace, "pad-needle.txt"),
+    Array.from({ length: 20 }, (_, i) => `NEEDLE_MULTI line ${i} ${"x".repeat(200)}`).join("\n"),
+    "utf8"
+  );
+  const searchOmitJob = makeHttpTestJob("job-g4-search-omit", workspace, ctx, provider);
+  let sOmit = 0;
+  const searchOmitRes = await executeHttpChatJob(
+    searchOmitJob,
+    { provider, options: { model: "m1", prompt: "search", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxContextBytes: 3200,
+      fetchImpl: makeStrictFetch(3200, (body) => {
+        sOmit++;
+        if (sOmit === 1) return jsonResp(toolCallMsg([{ id: "s1", name: "search_text", args: { query: "NEEDLE_MULTI" } }]));
+        assert.equal(body.tools, undefined);
+        return jsonResp(finalMsg("omitted"));
+      })
+    }
+  );
+  assert.equal(searchOmitRes.code, 0);
+  assert.equal(searchOmitRes.finished.toolBudget.stopReason, "context_budget");
+  assert.equal(searchOmitRes.finished.workspaceInspection.successfulReads, 0);
+  assert.deepEqual(searchOmitRes.finished.workspaceInspection.inspectedPaths, []);
+
+  // F. Sole read omitted due to context_budget fails closed on BOTH code and plan review gates
+  const snapPath = path.join(root, "plan-snap.md");
+  fs.writeFileSync(snapPath, "P".repeat(20_000), "utf8");
+  const omitGateJob = makeHttpTestJob("job-g4-gate", workspace, ctx, provider);
+  let gStep = 0;
+  const omitGateRes = await executeHttpChatJob(
+    omitGateJob,
+    { provider, extraReadRoots: [root], options: { model: "m1", prompt: "read snap", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxContextBytes: 3200,
+      fetchImpl: makeStrictFetch(3200, () => {
+        gStep++;
+        if (gStep === 1) return jsonResp(toolCallMsg([{ id: "r1", name: "read_file", args: { path: snapPath } }]));
+        return jsonResp(finalMsg("VERDICT: PASS"));
+      })
+    }
+  );
+  assert.equal(omitGateRes.code, 0);
+  assert.deepEqual(omitGateRes.finished.workspaceInspection.readFiles, []);
+  assert.deepEqual(omitGateRes.finished.workspaceInspection.fullyReadFiles, []);
+  assert.equal(omitGateRes.finished.workspaceInspection.successfulReads, 0);
+  assert.equal(
+    detectUninspectedPlanReview({ jobMeta: omitGateRes.finished, stagedPlanSnapshotPath: snapPath }).uninspected,
+    true
+  );
+  assert.equal(
+    detectUninspectedCodeReview({ output: "VERDICT: PASS", jobMeta: omitGateRes.finished, requireTelemetry: true }).uninspected,
+    true
+  );
+});
+
+test("http-chat-budget group 5: soft ExplorationDeadlineError, sync tool deadline, wrap-up timeout & genuine cancel", async (t) => {
+  const { workspace, ctx } = makeCtx(t, "mw-budget-g5-");
+  fs.writeFileSync(path.join(workspace, "a.txt"), "hello\n", "utf8");
+  const provider = makeHttpTestProvider();
+
+  // A. Soft deadline triggers ExplorationDeadlineError and completes wrap-up cleanly
+  const jobSoft = makeHttpTestJob("job-g5-soft", workspace, ctx, provider);
+  let softStep = 0;
+  const resSoft = await executeHttpChatJob(
+    jobSoft,
+    { provider, options: { model: "m1", prompt: "slow explore", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      jobTimeoutMs: 2500,
+      requestTimeoutMs: 5000,
+      wrapUpReserveMs: 2200,
+      fetchImpl: async (_url, init) => {
+        softStep++;
+        if (softStep === 1) {
+          return new Promise((_resolve, reject) => {
+            init.signal.addEventListener("abort", () => reject(init.signal.reason || new Error("aborted")), { once: true });
+          });
+        }
+        assert.equal(JSON.parse(init.body).tools, undefined);
+        return jsonResp(finalMsg("Wrapped after soft deadline."));
+      }
+    }
+  );
+  assert.equal(resSoft.code, 0);
+  assert.equal(resSoft.finished.toolBudget.stopReason, "deadline_reserve");
+  assert.equal(resSoft.finished.toolBudget.wrapUpAttempted, true);
+  assert.equal(resSoft.finished.toolBudget.wrapUpCompleted, true);
+
+  // B. Synchronous tool crossing jobDeadlineMs exits 124 with ZERO wrap-up HTTP requests
+  const jobSync = makeHttpTestJob("job-g5-sync", workspace, ctx, provider);
+  let syncReqs = 0;
+  const origExists = fs.realpathSync;
+  const slowRealpath = (...args) => {
+    const start = Date.now();
+    if (String(args[0]).endsWith("slow-target.txt")) {
+      while (Date.now() - start < 220) {
+        // busy wait synchronously past jobDeadlineMs
+      }
+    }
+    return origExists(...args);
+  };
+  fs.writeFileSync(path.join(workspace, "slow-target.txt"), "slow\n", "utf8");
+  fs.realpathSync = slowRealpath;
+  let resSync;
+  try {
+    resSync = await executeHttpChatJob(
+      jobSync,
+      { provider, options: { model: "m1", prompt: "sync tool", sandbox: "read-only" }, secrets: [] },
+      "sk-test",
+      ctx,
+      {
+        jobTimeoutMs: 120,
+        wrapUpReserveMs: 0,
+        fetchImpl: async () => {
+          syncReqs++;
+          return jsonResp(toolCallMsg([{ id: "st1", name: "read_file", args: { path: "slow-target.txt" } }]));
+        }
+      }
+    );
+  } finally {
+    fs.realpathSync = origExists;
+  }
+  assert.equal(syncReqs, 1);
+  assert.equal(resSync.code, 124);
+  assert.equal(resSync.finished.status, "failed");
+  assert.equal(resSync.finished.phase, "timeout");
+  assert.equal(resSync.finished.exitCode, 124);
+  assert.equal(resSync.finished.toolBudget.wrapUpAttempted, false);
+
+  // C. Absolute jobTimeoutMs expiring during in-flight wrap-up commits timeout 124 cleanly
+  const jobWrapTo = makeHttpTestJob("job-g5-wrap-to", workspace, ctx, provider);
+  let wrapToStep = 0;
+  const resWrapTo = await executeHttpChatJob(
+    jobWrapTo,
+    { provider, options: { model: "m1", prompt: "wrap timeout", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      jobTimeoutMs: 180,
+      requestTimeoutMs: 5000,
+      maxToolCalls: 1,
+      fetchImpl: async (_url, init) => {
+        wrapToStep++;
+        if (wrapToStep === 1) return jsonResp(toolCallMsg([{ id: "w1", name: "read_file", args: { path: "a.txt" } }]));
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(init.signal.reason || new Error("aborted")), { once: true });
+        });
+      }
+    }
+  );
+  assert.equal(resWrapTo.code, 124);
+  assert.equal(resWrapTo.finished.status, "failed");
+  assert.equal(resWrapTo.finished.phase, "timeout");
+  assert.equal(resWrapTo.finished.exitCode, 124);
+  assert.equal(resWrapTo.finished.toolBudget.wrapUpAttempted, true);
+  assert.equal(resWrapTo.finished.toolBudget.wrapUpCompleted, false);
+
+  // D. Genuine cancellation during wrap-up returns 130 / cancelled
+  const ac = new AbortController();
+  const jobCancel = makeHttpTestJob("job-g5-cancel", workspace, ctx, provider);
+  let cStep = 0;
+  const resCancel = await executeHttpChatJob(
+    jobCancel,
+    { provider, options: { model: "m1", prompt: "cancel wrap", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxToolCalls: 1,
+      signal: ac.signal,
+      fetchImpl: async (_url, init) => {
+        cStep++;
+        if (cStep === 1) return jsonResp(toolCallMsg([{ id: "c1", name: "read_file", args: { path: "a.txt" } }]));
+        setTimeout(() => ac.abort(), 20);
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(init.signal.reason || new Error("aborted")), { once: true });
+        });
+      }
+    }
+  );
+  assert.equal(resCancel.code, 130);
+  assert.equal(resCancel.finished.status, "cancelled");
+  assert.equal(resCancel.finished.exitCode, 130);
+  assert.equal(resCancel.finished.toolBudget.wrapUpAttempted, true);
+  assert.equal(resCancel.finished.toolBudget.wrapUpCompleted, false);
+});
+
+test("http-chat-budget group 6: strict truncation (finish_reason=length) & blank/invalid completion rejection", async (t) => {
+  const { workspace, ctx } = makeCtx(t, "mw-budget-g6-");
+  fs.writeFileSync(path.join(workspace, "a.txt"), "keep\n", "utf8");
+  const provider = makeHttpTestProvider();
+
+  // Write-mode finish_reason="length" with 1 complete write_file + 1 truncated tool call => ZERO mutations
+  const jobTruncWrite = makeHttpTestJob("job-g6-trunc-write", workspace, ctx, provider, { sandbox: "workspace-write" });
+  const resTruncWrite = await executeHttpChatJob(
+    jobTruncWrite,
+    { provider, options: { model: "m1", prompt: "write", sandbox: "workspace-write" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      fetchImpl: async () =>
+        jsonResp(
+          toolCallMsg(
+            [
+              { id: "tw1", name: "write_file", args: { path: "mutated.txt", content: "bad" } },
+              { id: "tw2", name: "write_file", args: '{"path":"partial.txt","content":"cut' }
+            ],
+            { finish_reason: "length" }
+          )
+        )
+    }
+  );
+  assert.equal(resTruncWrite.code, 1);
+  assert.equal(resTruncWrite.finished.status, "failed");
+  assert.equal(fs.existsSync(path.join(workspace, "mutated.txt")), false);
+  assert.equal(fs.existsSync(path.join(workspace, "partial.txt")), false);
+  assert.equal(resTruncWrite.finished.toolBudget.toolCallsUsed, 0);
+
+  // Read-only failure cases
+  const badCases = [
+    ["empty", () => jsonResp(finalMsg(""))],
+    ["whitespace", () => jsonResp(finalMsg("  \n \t "))],
+    ["length", () => jsonResp(finalMsg("cut off", { finish_reason: "length" }))],
+    [
+      "wrap-tool-calls",
+      (() => {
+        let n = 0;
+        return () => {
+          n++;
+          if (n === 1) return jsonResp(toolCallMsg([{ id: "r1", name: "read_file", args: { path: "a.txt" } }]));
+          return jsonResp(toolCallMsg([{ id: "w1", name: "read_file", args: { path: "a.txt" } }]));
+        };
+      })()
+    ],
+    [
+      "wrap-empty",
+      (() => {
+        let n = 0;
+        return () => {
+          n++;
+          if (n === 1) return jsonResp(toolCallMsg([{ id: "r1", name: "read_file", args: { path: "a.txt" } }]));
+          return jsonResp(finalMsg("   "));
+        };
+      })()
+    ],
+    [
+      "malformed-tool-calls-turn",
+      () =>
+        jsonResp({
+          choices: [{ message: { role: "assistant", content: "Looks fine", tool_calls: { id: "bad" } }, finish_reason: "stop" }]
+        })
+    ],
+    [
+      "malformed-tool-calls-wrap",
+      (() => {
+        let n = 0;
+        return () => {
+          n++;
+          if (n === 1) return jsonResp(toolCallMsg([{ id: "r1", name: "read_file", args: { path: "a.txt" } }]));
+          return jsonResp({
+            choices: [{ message: { role: "assistant", content: "Wrap text", tool_calls: { id: "bad" } }, finish_reason: "stop" }]
+          });
+        };
+      })()
+    ],
+    [
+      "malformed-tool-call-id-object",
+      () =>
+        jsonResp({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "",
+                tool_calls: [{ id: { huge: "X".repeat(200_000) }, type: "function", function: { name: "read_file", arguments: '{"path":"a.txt"}' } }]
+              },
+              finish_reason: "tool_calls"
+            }
+          ]
+        })
+    ]
+  ];
+
+  for (const [label, handler] of badCases) {
+    const id = `job-g6-${label}`;
+    const job = makeHttpTestJob(id, workspace, ctx, provider);
+    const res = await executeHttpChatJob(
+      job,
+      { provider, options: { model: "m1", prompt: label, sandbox: "read-only" }, secrets: [] },
+      "sk-test",
+      ctx,
+      {
+        maxToolCalls: 1,
+        fetchImpl: async () => handler()
+      }
+    );
+    assert.equal(res.code, 1, `Expected exit 1 for ${label}`);
+    assert.equal(res.finished.status, "failed", `Expected failed status for ${label}`);
+    const events = readJsonl(jobPaths(id, ctx).log);
+    assert.equal(
+      events.filter((e) => e.type === "item.completed" && e.item?.type === "agent_message").length,
+      0,
+      `Expected zero agent_message events for ${label}`
+    );
+  }
+});
+
+test("http-chat-budget group 7: write-mode atomic batch preflight, escaping/list_dir/search/diff bounds & staged integrity", async (t) => {
+  const { root, workspace, ctx } = makeCtx(t, "mw-budget-g7-");
+  const provider = makeHttpTestProvider();
+
+  // Tool output caps directly
+  const longDir = path.join(workspace, "longdir");
+  fs.mkdirSync(longDir, { recursive: true });
+  for (let i = 0; i < 160; i++) {
+    fs.writeFileSync(path.join(longDir, `f_${String(i).padStart(3, "0")}_${"n".repeat(180)}.txt`), "x", "utf8");
+  }
+  const guard = createWorkspaceAccessGuard({ cwd: workspace, storeDir: ctx.storeDir });
+  const listRes = executeWorkspaceTool("list_dir", { path: "longdir" }, { guard, secrets: [] });
+  assert.ok(Buffer.byteLength(JSON.stringify(listRes.entries), "utf8") <= 24 * 1024);
+  assert.equal(listRes.truncated, true);
+
+  const bigQuery = "Z".repeat(300_000);
+  const searchCapRes = executeWorkspaceTool("search_text", { query: bigQuery, path: "." }, { guard, secrets: [] });
+  assert.equal(searchCapRes.hits.length, 0);
+  assert.ok(Buffer.byteLength(searchCapRes.query, "utf8") <= 512);
+
+  // Batch 1 writes 1 file (recording backupDir), Batch 2 requests 3 writes (1 + 3 > 3) => atomic rejection
+  fs.writeFileSync(path.join(workspace, "keep.txt"), "orig\n", "utf8");
+  const jobAtomic = makeHttpTestJob("job-g7-atomic", workspace, ctx, provider, { sandbox: "workspace-write" });
+  let stepA = 0;
+  const resAtomic = await executeHttpChatJob(
+    jobAtomic,
+    { provider, options: { model: "m1", prompt: "write", sandbox: "workspace-write" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxToolCalls: 3,
+      fetchImpl: async () => {
+        stepA++;
+        if (stepA === 1) {
+          return jsonResp(toolCallMsg([{ id: "b1", name: "write_file", args: { path: "keep.txt", content: "v1\n" } }]));
+        }
+        return jsonResp(
+          toolCallMsg([
+            { id: "b2_1", name: "write_file", args: { path: "b2_1.txt", content: "bad" } },
+            { id: "b2_2", name: "write_file", args: { path: "b2_2.txt", content: "bad" } },
+            { id: "b2_3", name: "write_file", args: { path: "b2_3.txt", content: "bad" } }
+          ])
+        );
+      }
+    }
+  );
+  assert.equal(resAtomic.code, 1);
+  assert.equal(fs.readFileSync(path.join(workspace, "keep.txt"), "utf8"), "v1\n");
+  assert.equal(fs.existsSync(path.join(workspace, "b2_1.txt")), false);
+  assert.ok(resAtomic.finished.backupDir && fs.existsSync(path.join(resAtomic.finished.backupDir, "manifest.json")));
+  assert.equal(resAtomic.finished.toolBudget.wrapUpAttempted, false);
+
+  // Staged mode never transitions to integrating when preflight fails
+  const stagedDir = path.join(root, "staged-ws");
+  fs.mkdirSync(stagedDir, { recursive: true });
+  const jobStaged = makeHttpTestJob("job-g7-staged", workspace, ctx, provider, { sandbox: "workspace-write" });
+  const resStaged = await executeHttpChatJob(
+    jobStaged,
+    { provider, options: { model: "m1", prompt: "staged", sandbox: "workspace-write", execCwd: stagedDir }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxToolCalls: 1,
+      fetchImpl: async () =>
+        jsonResp(
+          toolCallMsg([
+            { id: "s1", name: "write_file", args: { path: "x.txt", content: "1" } },
+            { id: "s2", name: "write_file", args: { path: "y.txt", content: "2" } }
+          ])
+        )
+    }
+  );
+  assert.equal(resStaged.code, 1);
+  assert.equal(resStaged.finished.status, "failed");
+  assert.notEqual(resStaged.finished.status, "integrating");
+  assert.equal(fs.existsSync(path.join(stagedDir, "x.txt")), false);
+
+  // Mixed write + escaping-heavy 64 KiB backslash read_file / long list_dir / 300 KiB zero-hit search_text failing context preflight
+  fs.writeFileSync(path.join(workspace, "bs.txt"), "\\".repeat(65_536), "utf8");
+  for (const [label, midTool, maxCtx] of [
+    ["backslash-read", { id: "m", name: "read_file", args: { path: "bs.txt" } }, 400_000],
+    ["long-listdir", { id: "m", name: "list_dir", args: { path: "longdir" } }, 150_000],
+    ["big-search-query", { id: "m", name: "search_text", args: { query: bigQuery, path: "." } }, 400_000]
+  ]) {
+    const job = makeHttpTestJob(`job-g7-${label}`, workspace, ctx, provider, { sandbox: "workspace-write" });
+    const res = await executeHttpChatJob(
+      job,
+      { provider, options: { model: "m1", prompt: "mixed", sandbox: "workspace-write" }, secrets: [] },
+      "sk-test",
+      ctx,
+      {
+        maxContextBytes: maxCtx,
+        fetchImpl: async () =>
+          jsonResp(
+            toolCallMsg([
+              { id: "w1", name: "write_file", args: { path: `${label}-a.txt`, content: "no" } },
+              midTool,
+              { id: "w2", name: "write_file", args: { path: `${label}-b.txt`, content: "no" } }
+            ])
+          )
+      }
+    );
+    assert.equal(res.code, 1, `Expected context preflight fail for ${label}`);
+    assert.equal(fs.existsSync(path.join(workspace, `${label}-a.txt`)), false, `${label}-a.txt must not be written`);
+    assert.equal(fs.existsSync(path.join(workspace, `${label}-b.txt`)), false, `${label}-b.txt must not be written`);
+  }
+
+  // Write-mode batch with valid write_file + 110 KB unknown tool name must bound error via capToolError and NOT overflow next turn
+  const hugeUnknownName = "unknown_tool_" + "X".repeat(110_000);
+  const jobUnknownBound = makeHttpTestJob("job-g7-unknown-bound", workspace, ctx, provider, { sandbox: "workspace-write" });
+  let uStep = 0;
+  const resUnknownBound = await executeHttpChatJob(
+    jobUnknownBound,
+    { provider, options: { model: "m1", prompt: "unknown bound", sandbox: "workspace-write" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxContextBytes: 260_000,
+      fetchImpl: async (_url, init) => {
+        assert.ok(Buffer.byteLength(init.body, "utf8") <= 260_000);
+        uStep++;
+        if (uStep === 1) {
+          return jsonResp(
+            toolCallMsg([
+              { id: "u1", name: "write_file", args: { path: "unknown-ok.txt", content: "ok" } },
+              { id: "u2", name: hugeUnknownName, args: {} }
+            ])
+          );
+        }
+        const toolMsgs = JSON.parse(init.body).messages.filter((m) => m.role === "tool");
+        assert.ok(Buffer.byteLength(toolMsgs[1].content, "utf8") <= 8192);
+        return jsonResp(finalMsg("bounded ok"));
+      }
+    }
+  );
+  assert.equal(resUnknownBound.code, 0);
+  assert.equal(fs.readFileSync(path.join(workspace, "unknown-ok.txt"), "utf8"), "ok");
+
+  // File coverage invalidation across write/edit: exact 2-line versions (NO trailing newline) so v1 line 1 + v2 line 2 WOULD falsely complete without invalidation
+  const covFile = path.join(workspace, "versioned.txt");
+  fs.writeFileSync(covFile, "v1-line1\nv1-line2", "utf8");
+  const covFileReal = fs.realpathSync(covFile);
+  const jobCovInv = makeHttpTestJob("job-g7-cov-inv", workspace, ctx, provider, { sandbox: "workspace-write" });
+  let cvStep = 0;
+  const resCovInv = await executeHttpChatJob(
+    jobCovInv,
+    { provider, options: { model: "m1", prompt: "cov inv", sandbox: "workspace-write" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      fetchImpl: async () => {
+        cvStep++;
+        if (cvStep === 1) return jsonResp(toolCallMsg([{ id: "c1", name: "read_file", args: { path: "versioned.txt", start_line: 1, end_line: 1 } }]));
+        if (cvStep === 2) return jsonResp(toolCallMsg([{ id: "c2", name: "write_file", args: { path: "versioned.txt", content: "v2-line1\nv2-line2" } }]));
+        if (cvStep === 3) return jsonResp(toolCallMsg([{ id: "c3", name: "read_file", args: { path: "versioned.txt", start_line: 2, end_line: 2 } }]));
+        return jsonResp(finalMsg("done"));
+      }
+    }
+  );
+  assert.equal(resCovInv.code, 0);
+  assert.equal(resCovInv.finished.workspaceInspection.fullyReadFiles.includes(covFileReal), false);
+
+  const jobCovEvict = makeHttpTestJob("job-g7-cov-evict", workspace, ctx, provider, { sandbox: "workspace-write" });
+  let ceStep = 0;
+  const resCovEvict = await executeHttpChatJob(
+    jobCovEvict,
+    { provider, options: { model: "m1", prompt: "cov evict", sandbox: "workspace-write" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      fetchImpl: async () => {
+        ceStep++;
+        if (ceStep === 1) return jsonResp(toolCallMsg([{ id: "e1", name: "read_file", args: { path: "versioned.txt" } }]));
+        if (ceStep === 2) return jsonResp(toolCallMsg([{ id: "e2", name: "edit_file", args: { path: "versioned.txt", old_text: "v2-line1", new_text: "v3-line1" } }]));
+        return jsonResp(finalMsg("done"));
+      }
+    }
+  );
+  assert.equal(resCovEvict.code, 0);
+  assert.equal(resCovEvict.finished.workspaceInspection.fullyReadFiles.includes(covFileReal), false);
+
+  // Write-mode malformed tool_call records (object id, missing/null/empty/duplicate id, array element, missing function, blank name) must fail at HTTP boundary with ZERO writes
+  const malformedWriteVariants = [
+    ["obj-id", [{ id: "ok1", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "bad-tc-obj-id.txt", content: "no" }) } }, { id: { huge: "Y".repeat(200_000) }, type: "function", function: { name: "list_dir", arguments: "{}" } }]],
+    ["missing-id", [{ type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "bad-tc-missing-id.txt", content: "no" }) } }]],
+    ["null-id", [{ id: null, type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "bad-tc-null-id.txt", content: "no" }) } }]],
+    ["empty-id", [{ id: "   ", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "bad-tc-empty-id.txt", content: "no" }) } }]],
+    ["dup-id", [{ id: "dup1", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "bad-tc-dup-id.txt", content: "no" }) } }, { id: "dup1", type: "function", function: { name: "list_dir", arguments: "{}" } }]],
+    ["array-rec", [{ id: "ok1", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "bad-tc-array-rec.txt", content: "no" }) } }, ["bad"]]],
+    ["missing-fn", [{ id: "ok1", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "bad-tc-missing-fn.txt", content: "no" }) } }, { id: "bad-fn", type: "function" }]],
+    ["empty-name", [{ id: "ok1", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "bad-tc-empty-name.txt", content: "no" }) } }, { id: "bad-name", type: "function", function: { name: "   ", arguments: "{}" } }]],
+    ["missing-type", [{ id: "ok1", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "bad-tc-missing-type.txt", content: "no" }) } }, { id: "bad-type", function: { name: "list_dir", arguments: "{}" } }]],
+    ["custom-type", [{ id: "ok1", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "bad-tc-custom-type.txt", content: "no" }) } }, { id: "bad-type2", type: "custom", function: { name: "list_dir", arguments: "{}" } }]],
+    ["missing-args", [{ id: "ok1", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "bad-tc-missing-args.txt", content: "no" }) } }, { id: "bad-args", type: "function", function: { name: "list_dir" } }]]
+  ];
+  for (const [label, toolCallsPayload] of malformedWriteVariants) {
+    const jobBadWrite = makeHttpTestJob(`job-g7-bad-tc-${label}`, workspace, ctx, provider, { sandbox: "workspace-write" });
+    const targetFile = `bad-tc-${label}.txt`;
+    const resBadWrite = await executeHttpChatJob(
+      jobBadWrite,
+      { provider, options: { model: "m1", prompt: `bad tc ${label}`, sandbox: "workspace-write" }, secrets: [] },
+      "sk-test",
+      ctx,
+      {
+        fetchImpl: async () =>
+          jsonResp({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: "",
+                  tool_calls: toolCallsPayload
+                },
+                finish_reason: "tool_calls"
+              }
+            ]
+          })
+      }
+    );
+    assert.equal(resBadWrite.code, 1, `Expected HTTP boundary rejection for ${label}`);
+    assert.equal(resBadWrite.finished.toolBudget.toolCallsUsed, 0, `Expected 0 executed calls for ${label}`);
+    assert.equal(fs.existsSync(path.join(workspace, targetFile)), false, `${targetFile} must not be mutated for ${label}`);
+  }
+
+  // Write-mode final-turn tool batch preflight: maxTurns=1 with valid write_file must reject BEFORE tool 0 in both live and staged modes
+  const jobLastTurnLive = makeHttpTestJob("job-g7-last-turn-live", workspace, ctx, provider, { sandbox: "workspace-write" });
+  const resLastTurnLive = await executeHttpChatJob(
+    jobLastTurnLive,
+    { provider, options: { model: "m1", prompt: "last turn live", sandbox: "workspace-write" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxTurns: 1,
+      fetchImpl: async () => jsonResp(toolCallMsg([{ id: "lt1", name: "write_file", args: { path: "last-turn-live.txt", content: "no" } }]))
+    }
+  );
+  assert.equal(resLastTurnLive.code, 1);
+  assert.equal(resLastTurnLive.finished.toolBudget.toolCallsUsed, 0);
+  assert.equal(fs.existsSync(path.join(workspace, "last-turn-live.txt")), false);
+
+  const lastTurnStagedDir = path.join(root, "staged-last-turn");
+  fs.mkdirSync(lastTurnStagedDir, { recursive: true });
+  const jobLastTurnStaged = makeHttpTestJob("job-g7-last-turn-staged", workspace, ctx, provider, { sandbox: "workspace-write" });
+  const resLastTurnStaged = await executeHttpChatJob(
+    jobLastTurnStaged,
+    { provider, options: { model: "m1", prompt: "last turn staged", sandbox: "workspace-write", execCwd: lastTurnStagedDir }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxTurns: 1,
+      fetchImpl: async () => jsonResp(toolCallMsg([{ id: "lt2", name: "write_file", args: { path: "last-turn-staged.txt", content: "no" } }]))
+    }
+  );
+  assert.equal(resLastTurnStaged.code, 1);
+  assert.equal(resLastTurnStaged.finished.status, "failed");
+  assert.notEqual(resLastTurnStaged.finished.status, "integrating");
+  assert.equal(resLastTurnStaged.finished.toolBudget.toolCallsUsed, 0);
+  assert.equal(fs.existsSync(path.join(lastTurnStagedDir, "last-turn-staged.txt")), false);
+
+  // External rate-limit normalization must drop non-finite, array, and object usedPercent windows AND sanitize legacy corrupt cache files
+  const { normalizeRateLimits, fetchLiveRateLimits } = await import("../scripts/lib/usage.mjs");
+  const normBad = normalizeRateLimits({
+    primary: { usedPercent: "unknown", windowDurationMins: 300 },
+    secondary: { usedPercent: "", windowDurationMins: 10080 }
+  });
+  assert.deepEqual(normBad.windows, []);
+  const normArrayObj = normalizeRateLimits({
+    primary: { usedPercent: [], windowDurationMins: 300 },
+    secondary: { usedPercent: [42], windowDurationMins: 10080 }
+  });
+  assert.deepEqual(normArrayObj.windows, []);
+  const normNullArrObj = normalizeRateLimits({
+    primary: { usedPercent: [null], windowDurationMins: 300 },
+    secondary: { usedPercent: {}, windowDurationMins: 10080 }
+  });
+  assert.deepEqual(normNullArrObj.windows, []);
+  const normMixed = normalizeRateLimits({
+    primary: { usedPercent: "Infinity", windowDurationMins: 300 },
+    secondary: { usedPercent: 42, windowDurationMins: 10080 }
+  });
+  assert.equal(normMixed.windows.length, 1);
+  assert.equal(normMixed.windows[0].remainingPercent, 58);
+
+  // Fresh & stale disk cache containing legacy remainingPercent:null windows AND malformed UTF-16 surrogates must be sanitized at cache-read boundary
+  const rateCacheFile = path.join(ctx.storeDir, "rate_limits_cache.json");
+  fs.mkdirSync(ctx.storeDir, { recursive: true });
+  const corruptCachePayload = {
+    fetchedAtMs: Date.now(),
+    fetchedAt: new Date().toISOString(),
+    source: "app-server",
+    normalized: {
+      windows: [
+        { slot: "primary", label: "5h", windowMins: 300, usedPercent: null, remainingPercent: null },
+        { slot: "sec\uD800", label: "7d-\uDC00bad", windowMins: "not-a-num", usedPercent: 30, remainingPercent: 70 }
+      ],
+      shortWindow: { slot: "primary", label: "5h", windowMins: 300, usedPercent: null, remainingPercent: null },
+      longWindow: { slot: "sec\uD800", label: "7d-\uDC00bad", windowMins: 10080, usedPercent: 30, remainingPercent: 70 },
+      hasShortWindow: true
+    }
+  };
+  fs.writeFileSync(rateCacheFile, JSON.stringify(corruptCachePayload), "utf8");
+  const freshCacheRes = await fetchLiveRateLimits({ forceRefresh: false, ctx });
+  assert.equal(freshCacheRes.fromCache, true);
+  assert.equal(freshCacheRes.normalized.windows.length, 1);
+  assert.equal(freshCacheRes.normalized.windows[0].remainingPercent, 70);
+  assert.equal(freshCacheRes.normalized.windows[0].windowMins, null);
+  assert.doesNotThrow(() => encodeURIComponent(freshCacheRes.normalized.windows[0].slot));
+  assert.doesNotThrow(() => encodeURIComponent(freshCacheRes.normalized.windows[0].label));
+  assert.equal(freshCacheRes.normalized.shortWindow, null);
+  assert.equal(freshCacheRes.normalized.hasShortWindow, false);
+
+  // Stale cache path (when live app-server is unreachable) also filters invalid windows & unpaired surrogates
+  fs.writeFileSync(rateCacheFile, JSON.stringify({ ...corruptCachePayload, fetchedAtMs: 1 }), "utf8");
+  const staleCacheRes = await fetchLiveRateLimits({ forceRefresh: true, timeoutMs: 50, ctx });
+  if (staleCacheRes?.fromCache) {
+    assert.equal(staleCacheRes.normalized.windows.length, 1);
+    assert.equal(staleCacheRes.normalized.windows[0].remainingPercent, 70);
+    assert.doesNotThrow(() => encodeURIComponent(staleCacheRes.normalized.windows[0].label));
+  }
+
+  // finish_reason=content_filter, false, "", and explicit null must fail in BOTH normal assistant turn AND final wrap-up turn
+  for (const [tag, badReason] of [
+    ["cf", "content_filter"],
+    ["false", false],
+    ["empty", ""],
+    ["null", null]
+  ]) {
+    const normalId = `job-g7-fr-${tag}-normal`;
+    const jobNormal = makeHttpTestJob(normalId, workspace, ctx, provider, { sandbox: "read-only" });
+    const resNormal = await executeHttpChatJob(
+      jobNormal,
+      { provider, options: { model: "m1", prompt: `fr ${tag} normal`, sandbox: "read-only" }, secrets: [] },
+      "sk-test",
+      ctx,
+      {
+        fetchImpl: async () =>
+          jsonResp({ choices: [{ message: { role: "assistant", content: "partial blocked" }, finish_reason: badReason }] })
+      }
+    );
+    assert.equal(resNormal.code, 1, `normal turn finish_reason=${JSON.stringify(badReason)} must fail`);
+    assert.equal(resNormal.finished.status, "failed");
+    assert.match(fs.readFileSync(jobPaths(normalId, ctx).output, "utf8"), /finish_reason/);
+    assert.equal(
+      readJsonl(jobPaths(normalId, ctx).log).filter((e) => e.type === "item.completed" && e.item?.type === "agent_message").length,
+      0
+    );
+
+    let wrapCalls = 0;
+    const wrapId = `job-g7-fr-${tag}-wrap`;
+    const jobWrap = makeHttpTestJob(wrapId, workspace, ctx, provider, { sandbox: "read-only" });
+    const resWrap = await executeHttpChatJob(
+      jobWrap,
+      { provider, options: { model: "m1", prompt: `fr ${tag} wrap`, sandbox: "read-only" }, secrets: [] },
+      "sk-test",
+      ctx,
+      {
+        maxToolCalls: 1,
+        fetchImpl: async () => {
+          wrapCalls += 1;
+          if (wrapCalls === 1) {
+            return jsonResp(toolCallMsg([{ id: `fr-${tag}`, name: "list_dir", args: { path: "." } }]));
+          }
+          return jsonResp({ choices: [{ message: { role: "assistant", content: "filtered wrap-up" }, finish_reason: badReason }] });
+        }
+      }
+    );
+    assert.equal(resWrap.code, 1, `wrap-up turn finish_reason=${JSON.stringify(badReason)} must fail`);
+    assert.equal(resWrap.finished.status, "failed");
+    assert.match(fs.readFileSync(jobPaths(wrapId, ctx).output, "utf8"), /finish_reason/);
+    assert.equal(
+      readJsonl(jobPaths(wrapId, ctx).log).filter((e) => e.type === "item.completed" && e.item?.type === "agent_message").length,
+      0
+    );
+  }
+
+  // Oversized plan file (> 1 MiB OR > 120x800=96,000 lines) must fail pre-flight with PLAN_SNAPSHOT_TOO_LARGE in BOTH plan and code modes
+  await saveProvider(
+    {
+      id: "http-big-plan",
+      label: "HTTP Big Plan",
+      auth: "api_key",
+      wireApi: "chat",
+      baseUrl: "http://127.0.0.1:1/v1",
+      apiKey: "sk-oversized-test",
+      models: [{ alias: "m1", id: "m1", efforts: ["high"], effort: "high" }]
+    },
+    ctx
+  );
+  await setDefaultProvider("http-big-plan", ctx);
+  const auditScriptPath = fileURLToPath(new URL("../scripts/codex-audit.mjs", import.meta.url));
+  const auditEnv = {
+    ...process.env,
+    CODEX_HOME: ctx.codexHome,
+    MY_WORKFLOW_STORE_DIR: ctx.storeDir,
+    MY_WORKFLOW_SETTINGS_PATH: ctx.workflowSettingsPath,
+    MY_WORKFLOW_BRAIN_ROOT: ctx.brainRoot
+  };
+
+  // (a) > 1 MiB plan in plan mode
+  const oversizedPlanDir = path.join(root, "oversized-plan-audit");
+  const oversizedStateDir = path.join(oversizedPlanDir, "workflow");
+  fs.mkdirSync(oversizedStateDir, { recursive: true });
+  const oversizedPlanPath = path.join(oversizedStateDir, "plan.md");
+  fs.writeFileSync(oversizedPlanPath, `# Huge Plan\n${"x".repeat(1024 * 1024 + 512)}\n`, "utf8");
+  const oversizedAuditRes = spawnSync(
+    process.execPath,
+    [auditScriptPath, "plan", "--round", "1", "--state-dir", oversizedStateDir, "--file", oversizedPlanPath],
+    { cwd: workspace, encoding: "utf8", env: auditEnv }
+  );
+  assert.equal(oversizedAuditRes.status, 1, `stderr=${oversizedAuditRes.stderr}`);
+  assert.match(oversizedAuditRes.stderr, /PLAN_SNAPSHOT_TOO_LARGE/);
+
+  // (b) < 1 MiB mixed-size plan (95,200 short lines + one 70,000-byte ASCII line = 450,800 bytes -> 119 + 2 = 121 > 120 reads)
+  const mixedStateDir = path.join(root, "mixed-size-plan-audit", "workflow");
+  fs.mkdirSync(mixedStateDir, { recursive: true });
+  const mixedPlanPath = path.join(mixedStateDir, "plan.md");
+  fs.writeFileSync(mixedPlanPath, `${"- a\n".repeat(95_200)}${"z".repeat(70_000)}`, "utf8");
+  const mixedAuditRes = spawnSync(
+    process.execPath,
+    [auditScriptPath, "plan", "--round", "1", "--state-dir", mixedStateDir, "--file", mixedPlanPath],
+    { cwd: workspace, encoding: "utf8", env: auditEnv }
+  );
+  assert.equal(mixedAuditRes.status, 1, `stderr=${mixedAuditRes.stderr}`);
+  assert.match(mixedAuditRes.stderr, /PLAN_SNAPSHOT_TOO_LARGE/);
+  assert.match(mixedAuditRes.stderr, /121 paginated reads/);
+  assert.match(mixedAuditRes.stderr, /tool-call budget/);
+
+  // (c) > 1 MiB finalized plan in code mode
+  const oversizedCodeStateDir = path.join(root, "oversized-code-audit", "workflow");
+  fs.mkdirSync(oversizedCodeStateDir, { recursive: true });
+  const oversizedCodePlanPath = path.join(oversizedCodeStateDir, "plan.md");
+  fs.writeFileSync(oversizedCodePlanPath, `# Huge Final Plan\n${"y".repeat(1024 * 1024 + 512)}\n`, "utf8");
+  fs.writeFileSync(
+    path.join(oversizedCodeStateDir, "state.json"),
+    JSON.stringify({
+      version: 1,
+      planRound: 1,
+      codeRound: 0,
+      activeStage: "code_gemini_init",
+      activePolicies: { plan: "converge_5", code: "converge_3" },
+      finalizedPhases: {
+        plan: { round: 1, maxDisplay: 5, policy: "converge_5", finalizedAt: new Date().toISOString() }
+      },
+      reviews: [{ mode: "plan", round: 1, verdict: "PASS", blockingCount: 0 }]
+    }),
+    "utf8"
+  );
+  const oversizedCodeRes = spawnSync(
+    process.execPath,
+    [auditScriptPath, "code", "--round", "1", "--state-dir", oversizedCodeStateDir, "--plan", oversizedCodePlanPath],
+    { cwd: workspace, encoding: "utf8", env: auditEnv }
+  );
+  assert.equal(oversizedCodeRes.status, 1, `stderr=${oversizedCodeRes.stderr}`);
+  assert.match(oversizedCodeRes.stderr, /PLAN_SNAPSHOT_TOO_LARGE/);
+  assert.match(oversizedCodeRes.stderr, /code review/);
+
+  // search_text: single-file target hits, explicit oversized/binary rejection, and directory symlink cycle termination
+  fs.writeFileSync(path.join(workspace, "single-search.txt"), "alpha\nFIND_SINGLE_TARGET\nomega\n", "utf8");
+  const singleSearchInsp = { successfulReadCount: 0, failedReadCount: 0 };
+  const singleSearchPaths = new Set();
+  const singleSearchRes = executeWorkspaceTool(
+    "search_text",
+    { query: "FIND_SINGLE_TARGET", path: "single-search.txt" },
+    { guard, secrets: [], inspectedPaths: singleSearchPaths, inspection: singleSearchInsp }
+  );
+  assert.equal(singleSearchRes.filesScanned, 1);
+  assert.equal(singleSearchRes.hits.length, 1);
+  assert.equal(singleSearchRes.hits[0].file, "single-search.txt");
+  assert.equal(singleSearchInsp.successfulReadCount, 1);
+
+  fs.writeFileSync(path.join(workspace, "oversized-search.txt"), "a".repeat(1024 * 1024 + 32), "utf8");
+  const oversInsp = { successfulReadCount: 0, failedReadCount: 0 };
+  const oversRes = executeWorkspaceTool(
+    "search_text",
+    { query: "a", path: "oversized-search.txt" },
+    { guard, secrets: [], inspectedPaths: new Set(), inspection: oversInsp }
+  );
+  assert.match(oversRes.error, /exceeds .* byte limit/);
+  assert.equal(oversInsp.failedReadCount, 1);
+
+  fs.writeFileSync(path.join(workspace, "binary-search.bin"), Buffer.from([0x61, 0x00, 0x62]));
+  const binInsp = { successfulReadCount: 0, failedReadCount: 0 };
+  const binRes = executeWorkspaceTool(
+    "search_text",
+    { query: "a", path: "binary-search.bin" },
+    { guard, secrets: [], inspectedPaths: new Set(), inspection: binInsp }
+  );
+  assert.match(binRes.error, /binary/i);
+  assert.equal(binInsp.failedReadCount, 1);
+
+  const cycleDir = path.join(workspace, "cycle-root");
+  fs.mkdirSync(cycleDir, { recursive: true });
+  fs.symlinkSync(cycleDir, path.join(cycleDir, "self-loop"), process.platform === "win32" ? "junction" : "dir");
+  const cycleRes = executeWorkspaceTool(
+    "search_text",
+    { query: "NOTHING_HERE", path: "cycle-root" },
+    { guard, secrets: [], inspectedPaths: new Set(), inspection: { successfulReadCount: 0, failedReadCount: 0 } }
+  );
+  assert.equal(cycleRes.hits.length, 0);
+  assert.equal(cycleRes.filesScanned, 0);
+
+  // git_diff result bounds: expired toolDeadlineMs, 128 KiB name_only array cap, and 4 KiB git error cap
+  const expiredDiffRes = executeWorkspaceTool(
+    "git_diff",
+    {},
+    { guard, secrets: [], inspectedPaths: new Set(), inspection: { successfulReadCount: 0, failedReadCount: 0 }, toolDeadlineMs: Date.now() - 10 }
+  );
+  assert.match(expiredDiffRes.error, /Deadline reached/);
+
+  const gitBoundWs = path.join(root, "git-bounds-repo");
+  fs.mkdirSync(gitBoundWs, { recursive: true });
+  const runGit = (gitArgs, input) => {
+    const r = spawnSync("git", gitArgs, { cwd: gitBoundWs, encoding: "utf8", input });
+    assert.equal(r.status, 0, `git ${gitArgs.join(" ")} failed: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  runGit(["init"]);
+  runGit(["config", "user.email", "test@example.com"]);
+  runGit(["config", "user.name", "Test"]);
+  const emptyTree = runGit(["write-tree"]);
+  const blobHash = runGit(["hash-object", "-w", "--stdin"], "hello\n");
+  // Stage 200 long paths (~750 bytes each = ~150 KiB JSON) directly into the index without touching OS MAX_PATH
+  const indexInfo = Array.from({ length: 200 }, (_, i) => {
+    const seg = "d".repeat(120);
+    return `100644 ${blobHash}\t${seg}/${seg}/${seg}/${seg}/${seg}/f_${String(i).padStart(3, "0")}_${"x".repeat(120)}.txt`;
+  }).join("\n") + "\n";
+  runGit(["update-index", "--index-info"], indexInfo);
+  const bigTree = runGit(["write-tree"]);
+  const gitGuard = createWorkspaceAccessGuard({ cwd: gitBoundWs, storeDir: ctx.storeDir });
+  const nameCapRes = executeWorkspaceTool(
+    "git_diff",
+    { base_ref: emptyTree, head_ref: bigTree, name_only: true, limit: 200 },
+    { guard: gitGuard, secrets: [], inspectedPaths: new Set(), inspection: { successfulReadCount: 0, failedReadCount: 0 } }
+  );
+  assert.equal(nameCapRes.total, 200);
+  assert.ok(nameCapRes.files.length < 200, "Expected 128 KiB byte cap to truncate before 200 files");
+  assert.equal(nameCapRes.hasMore, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(nameCapRes.files), "utf8") <= 128 * 1024);
+
+  // Configure diff.dirstat + diff.orderFile so raw `git diff` emits >8 KiB of stderr while `rev-parse` succeeds,
+  // proving toolGitDiff caps git stderr through capToolError (<= 4 KiB).
+  runGit(["config", "diff.dirstat", "w".repeat(4500)]);
+  runGit(["config", "diff.orderFile", "z".repeat(4500)]);
+  const gitErrCapRes = executeWorkspaceTool(
+    "git_diff",
+    { base_ref: emptyTree, head_ref: bigTree },
+    { guard: gitGuard, secrets: [], inspectedPaths: new Set(), inspection: { successfulReadCount: 0, failedReadCount: 0 } }
+  );
+  assert.ok(typeof gitErrCapRes.error === "string" && gitErrCapRes.error.length > 0);
+  assert.equal(Buffer.byteLength(gitErrCapRes.error, "utf8"), 4 * 1024);
+
+  // Unborn git repository (no commits yet) works for both name_only and diff content; corrupt .git/config propagates git diagnostic
+  const unbornWs = path.join(root, "git-unborn-repo");
+  fs.mkdirSync(unbornWs, { recursive: true });
+  const runUnbornGit = (gitArgs) => {
+    const r = spawnSync("git", gitArgs, { cwd: unbornWs, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${gitArgs.join(" ")} failed: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  runUnbornGit(["init"]);
+  fs.writeFileSync(path.join(unbornWs, "staged.txt"), "initial staged line\n", "utf8");
+  runUnbornGit(["add", "staged.txt"]);
+  fs.writeFileSync(path.join(unbornWs, "staged.txt"), "initial staged line\nunstaged edit\n", "utf8");
+  const unbornGuard = createWorkspaceAccessGuard({ cwd: unbornWs, storeDir: ctx.storeDir });
+  const unbornNames = executeWorkspaceTool(
+    "git_diff",
+    { name_only: true },
+    { guard: unbornGuard, secrets: [], inspectedPaths: new Set(), inspection: { successfulReadCount: 0, failedReadCount: 0 } }
+  );
+  assert.deepEqual(unbornNames.files, ["staged.txt"]);
+  const unbornInsp = { successfulReadCount: 0, failedReadCount: 0 };
+  const unbornDiff = executeWorkspaceTool(
+    "git_diff",
+    {},
+    { guard: unbornGuard, secrets: [], inspectedPaths: new Set(), inspection: unbornInsp }
+  );
+  assert.match(unbornDiff.diff, /\+initial staged line/);
+  assert.match(unbornDiff.diff, /\+unstaged edit/);
+  assert.equal(unbornInsp.successfulReadCount, 1);
+
+  fs.writeFileSync(path.join(unbornWs, ".git", "config"), "[broken\n", "utf8");
+  const corruptRepoRes = executeWorkspaceTool(
+    "git_diff",
+    {},
+    { guard: unbornGuard, secrets: [], inspectedPaths: new Set(), inspection: { successfulReadCount: 0, failedReadCount: 0 } }
+  );
+  assert.ok(corruptRepoRes.error && !/Not a git repository/i.test(corruptRepoRes.error), `Expected git config diagnostic, got: ${corruptRepoRes.error}`);
+});
+
+test("http-chat-budget group 8: unconditional staged plan snapshot gate, non-content reads & response-parsing deadline", async (t) => {
+  const { root, workspace, ctx } = makeCtx(t, "mw-budget-g8-");
+  const provider = makeHttpTestProvider();
+  const extraRoot = path.join(root, "extra");
+  fs.mkdirSync(extraRoot, { recursive: true });
+
+  // 900-line external plan snapshot (> 800 lines single read!)
+  const plan900Text = Array.from({ length: 900 }, (_, i) => `Plan line ${i + 1}`).join("\n");
+  const extPlan = path.join(extraRoot, "ext-plan.md");
+  fs.writeFileSync(extPlan, plan900Text, "utf8");
+  const extPlanReal = fs.realpathSync(extPlan);
+  const origPlan = path.join(extraRoot, "plan.md");
+  fs.writeFileSync(origPlan, plan900Text, "utf8");
+
+  // 1. Partial read (lines 1..800 of 900) => in readFiles, NOT in fullyReadFiles => rejected!
+  const jobPartial = makeHttpTestJob("job-g8-partial", workspace, ctx, provider);
+  let pStep = 0;
+  const resPartial = await executeHttpChatJob(
+    jobPartial,
+    { provider, extraReadRoots: [extraRoot], options: { model: "m1", prompt: "plan", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxToolCalls: 1,
+      fetchImpl: async () => {
+        pStep++;
+        if (pStep === 1) return jsonResp(toolCallMsg([{ id: "p1", name: "read_file", args: { path: extPlan } }]));
+        return jsonResp(finalMsg("VERDICT: PASS"));
+      }
+    }
+  );
+  assert.equal(resPartial.code, 0);
+  assert.equal(resPartial.finished.workspaceInspection.successfulReads, 0);
+  assert.deepEqual(resPartial.finished.workspaceInspection.readFiles, [extPlanReal]);
+  assert.deepEqual(resPartial.finished.workspaceInspection.fullyReadFiles, []);
+  assert.equal(
+    detectUninspectedPlanReview({ jobMeta: resPartial.finished, stagedPlanSnapshotPath: extPlan }).uninspected,
+    true
+  );
+
+  // 2. Complete read (pages 1..800 and 801..900) => in fullyReadFiles => accepted!
+  const jobFull = makeHttpTestJob("job-g8-full", workspace, ctx, provider);
+  let fStep = 0;
+  const resFull = await executeHttpChatJob(
+    jobFull,
+    { provider, extraReadRoots: [extraRoot], options: { model: "m1", prompt: "plan", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      fetchImpl: async () => {
+        fStep++;
+        if (fStep === 1) return jsonResp(toolCallMsg([{ id: "f1", name: "read_file", args: { path: extPlan, start_line: 1 } }]));
+        if (fStep === 2) return jsonResp(toolCallMsg([{ id: "f2", name: "read_file", args: { path: extPlan, start_line: 801 } }]));
+        return jsonResp(finalMsg("VERDICT: PASS"));
+      }
+    }
+  );
+  assert.equal(resFull.code, 0);
+  assert.equal(resFull.finished.workspaceInspection.successfulReads, 0);
+  assert.deepEqual(resFull.finished.workspaceInspection.fullyReadFiles, [extPlanReal]);
+  assert.equal(
+    detectUninspectedPlanReview({ jobMeta: resFull.finished, stagedPlanSnapshotPath: extPlan }).uninspected,
+    false
+  );
+
+  // 3. In-workspace staged plan snapshot also requires full coverage
+  const inWsSnap = path.join(workspace, "in-ws-plan.md");
+  fs.writeFileSync(inWsSnap, "short plan\nline 2\n", "utf8");
+  const jobInWs = makeHttpTestJob("job-g8-inws", workspace, ctx, provider);
+  let iwStep = 0;
+  const resInWs = await executeHttpChatJob(
+    jobInWs,
+    { provider, options: { model: "m1", prompt: "plan", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      fetchImpl: async () => {
+        iwStep++;
+        if (iwStep === 1) return jsonResp(toolCallMsg([{ id: "i1", name: "read_file", args: { path: "in-ws-plan.md" } }]));
+        return jsonResp(finalMsg("VERDICT: PASS"));
+      }
+    }
+  );
+  assert.equal(resInWs.code, 0);
+  assert.equal(
+    detectUninspectedPlanReview({ jobMeta: resInWs.finished, stagedPlanSnapshotPath: inWsSnap }).uninspected,
+    false
+  );
+
+  // 4. Rejections: (a) original plan.md only, (b) search_text only, (c) null meta, (d) missing workspaceInspection
+  assert.equal(
+    detectUninspectedPlanReview({
+      jobMeta: { workspaceInspection: { fullyReadFiles: [fs.realpathSync(origPlan)] } },
+      stagedPlanSnapshotPath: extPlan
+    }).uninspected,
+    true
+  );
+  assert.equal(
+    detectUninspectedPlanReview({
+      jobMeta: { workspaceInspection: { inspected: true, successfulReads: 1, inspectedPaths: [extPlanReal], fullyReadFiles: [] } },
+      stagedPlanSnapshotPath: extPlan
+    }).uninspected,
+    true
+  );
+  assert.equal(detectUninspectedPlanReview({ jobMeta: null, stagedPlanSnapshotPath: extPlan }).uninspected, true);
+  assert.equal(detectUninspectedPlanReview({ jobMeta: { engine: "native_http_chat" }, stagedPlanSnapshotPath: extPlan }).uninspected, true);
+
+  // 5. End-to-end codex-audit.mjs CLI with alternate runner (NO MY_WORKFLOW_REQUIRE_TELEMETRY!)
+  const brainRoot = path.join(root, "brain");
+  const stateDir = path.join(brainRoot, "conv-g8", "workflow");
+  fs.mkdirSync(stateDir, { recursive: true });
+  await saveProvider(
+    {
+      id: "http-audit",
+      label: "HTTP Audit",
+      baseUrl: "https://http-audit.example/v1",
+      wireApi: "chat",
+      retryPolicy: "default",
+      models: [{ alias: "m1", id: "m1", efforts: [], effort: null }],
+      apiKey: "sk-dummy"
+    },
+    ctx
+  );
+  await saveWorkflowSettings(
+    {
+      codexOverrides: {
+        plan: { provider: "http-audit", model: "m1", effort: "follow" }
+      }
+    },
+    ctx
+  );
+  // Configure a large (> 40 KB) non-inlined plan and a small inlined plan
+  const bigPlanFile = path.join(stateDir, "big-plan.md");
+  fs.writeFileSync(bigPlanFile, Array.from({ length: 1200 }, (_, i) => `Requirement ${i}: ` + "detail ".repeat(10)).join("\n"), "utf8");
+  const smallPlanFile = path.join(stateDir, "small-plan.md");
+  fs.writeFileSync(smallPlanFile, "# Small inlined plan\n", "utf8");
+
+  const fakeRunner = path.join(root, "fake-plan-runner.mjs");
+  fs.writeFileSync(
+    fakeRunner,
+    [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'const mode = process.env.FAKE_PLAN_MODE;',
+      'const idx = process.argv.indexOf("--job-id");',
+      'const id = process.argv[idx + 1];',
+      'const dir = path.join(process.env.MY_WORKFLOW_STORE_DIR, "jobs", id);',
+      'fs.mkdirSync(dir, { recursive: true });',
+      'if (mode === "missing_meta") {',
+      '  fs.rmSync(path.join(dir, "meta.json"), { force: true });',
+      '} else if (mode === "missing_ws") {',
+      '  fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ id, pid: process.pid, engine: "native_http_chat" }));',
+      '} else if (mode === "full_snap") {',
+      '  const prompt = process.argv[process.argv.length - 1];',
+      '  const m = prompt.match(/^Read the full plan document directly from:\\s*(.+)$/m);',
+      '  const snap = m ? fs.realpathSync(m[1].trim()) : "";',
+      '  fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ id, pid: process.pid, engine: "native_http_chat", workspaceInspection: { inspected: false, successfulReads: 0, failedReads: 0, inspectedPaths: [], readFiles: [snap], fullyReadFiles: [snap] } }));',
+      '}',
+      'process.stdout.write("[codex task | session=sess-g8]\\n\\nReviewed.\\nSEVERITY_SUMMARY: CRITICAL=0 HIGH=0 MEDIUM=0 LOW=0\\nVERDICT: PASS\\n");'
+    ].join("\n"),
+    "utf8"
+  );
+  const auditScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "codex-audit.mjs");
+  const runAudit = (args, extraEnv = {}) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [auditScript, ...args], {
+        cwd: workspace,
+        env: {
+          ...process.env,
+          CODEX_HOME: ctx.codexHome,
+          MY_WORKFLOW_STORE_DIR: ctx.storeDir,
+          MY_WORKFLOW_SETTINGS_PATH: ctx.workflowSettingsPath,
+          MY_WORKFLOW_BRAIN_ROOT: brainRoot,
+          MY_WORKFLOW_RUNNER_PATH: fakeRunner,
+          MY_WORKFLOW_REQUIRE_TELEMETRY: "0",
+          ...extraEnv
+        },
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (c) => (stdout += c));
+      child.stderr.on("data", (c) => (stderr += c));
+      child.once("close", (status) => resolve({ status, stdout, stderr }));
+    });
+  assert.equal((await runAudit(["step", "--state-dir", stateDir, "--stage", "intake"])).status, 0);
+  assert.equal((await runAudit(["step", "--state-dir", stateDir, "--stage", "clarify"])).status, 0);
+  assert.equal((await runAudit(["step", "--state-dir", stateDir, "--stage", "plan_v1"])).status, 0);
+
+  for (const mode of ["missing_meta", "missing_ws"]) {
+    const res = await runAudit(
+      ["plan", "--round", "1", "--state-dir", stateDir, "--file", bigPlanFile, "--provider", "http-audit"],
+      { FAKE_PLAN_MODE: mode }
+    );
+    assert.equal(res.status, 1, `Expected fail-closed exit 1 for ${mode}`);
+    assert.match(res.stderr, /UNINSPECTED_REVIEW/);
+  }
+  const okSnap = await runAudit(
+    ["plan", "--round", "1", "--state-dir", stateDir, "--file", bigPlanFile, "--provider", "http-audit"],
+    { FAKE_PLAN_MODE: "full_snap" }
+  );
+  assert.equal(okSnap.status, 0, okSnap.stderr);
+
+  // Inlined plan accepted with zero reads (missing_ws)
+  const stateDir2 = path.join(brainRoot, "conv-g8-inline", "workflow");
+  fs.mkdirSync(stateDir2, { recursive: true });
+  assert.equal((await runAudit(["step", "--state-dir", stateDir2, "--stage", "intake"])).status, 0);
+  assert.equal((await runAudit(["step", "--state-dir", stateDir2, "--stage", "clarify"])).status, 0);
+  assert.equal((await runAudit(["step", "--state-dir", stateDir2, "--stage", "plan_v1"])).status, 0);
+  const okInline = await runAudit(
+    ["plan", "--round", "1", "--state-dir", stateDir2, "--file", smallPlanFile, "--provider", "http-audit"],
+    { FAKE_PLAN_MODE: "missing_ws" }
+  );
+  assert.equal(okInline.status, 0, okInline.stderr);
+
+  // 6. Admitted list_dir, failed read, zero-hit search_text & external-only read_file keep successfulReads === 0
+  const jobNonCont = makeHttpTestJob("job-g8-noncont", workspace, ctx, provider);
+  let ncStep = 0;
+  const resNonCont = await executeHttpChatJob(
+    jobNonCont,
+    { provider, extraReadRoots: [extraRoot], options: { model: "m1", prompt: "noncont", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      fetchImpl: async () => {
+        ncStep++;
+        if (ncStep === 1) {
+          return jsonResp(
+            toolCallMsg([
+              { id: "n1", name: "list_dir", args: { path: "." } },
+              { id: "n2", name: "read_file", args: { path: "does-not-exist.md" } },
+              { id: "n3", name: "search_text", args: { query: "NO_SUCH_TOKEN_999" } },
+              { id: "n4", name: "read_file", args: { path: extPlan } }
+            ])
+          );
+        }
+        return jsonResp(finalMsg("done"));
+      }
+    }
+  );
+  assert.equal(resNonCont.code, 0);
+  assert.equal(resNonCont.finished.workspaceInspection.successfulReads, 0);
+  assert.equal(resNonCont.finished.workspaceInspection.failedReads, 1);
+
+  // 7. Synchronous response parsing crossing jobDeadlineMs before timer callback yields commits timeout 124 AND preserves parsed usage telemetry
+  const jobParseTo = makeHttpTestJob("job-g8-parse-to", workspace, ctx, provider);
+  const resParseTo = await executeHttpChatJob(
+    jobParseTo,
+    { provider, options: { model: "m1", prompt: "parse timeout", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      jobTimeoutMs: 120,
+      wrapUpReserveMs: 0,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        text: async () => {
+          const start = Date.now();
+          while (Date.now() - start < 220) {
+            // block synchronously past jobDeadlineMs before returning JSON text
+          }
+          return JSON.stringify(
+            finalMsg("Should not commit as completed.", {
+              usage: { prompt_tokens: 123, completion_tokens: 45, total_tokens: 168 }
+            })
+          );
+        }
+      })
+    }
+  );
+  assert.equal(resParseTo.code, 124);
+  assert.equal(resParseTo.finished.status, "failed");
+  assert.equal(resParseTo.finished.phase, "timeout");
+  assert.equal(resParseTo.finished.exitCode, 124);
+  assert.equal(resParseTo.finished.tokens.tokensKnown, true);
+  assert.equal(resParseTo.finished.tokens.input, 123);
+  assert.equal(resParseTo.finished.tokens.output, 45);
+  assert.equal(resParseTo.finished.tokens.total, 168);
+
+  // 7b. Non-2xx response whose synchronous parsing crosses jobDeadlineMs MUST also commit timeout 124 (not HTTP 500 / exit 1)
+  const jobParseErrTo = makeHttpTestJob("job-g8-parse-err-to", workspace, ctx, provider);
+  const resParseErrTo = await executeHttpChatJob(
+    jobParseErrTo,
+    { provider, options: { model: "m1", prompt: "parse err timeout", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      jobTimeoutMs: 120,
+      wrapUpReserveMs: 0,
+      fetchImpl: async () => ({
+        ok: false,
+        status: 502,
+        text: async () => {
+          const start = Date.now();
+          while (Date.now() - start < 220) {
+            // block synchronously past jobDeadlineMs on a non-2xx response
+          }
+          return JSON.stringify({ error: { message: "bad gateway" } });
+        }
+      })
+    }
+  );
+  assert.equal(resParseErrTo.code, 124);
+  assert.equal(resParseErrTo.finished.status, "failed");
+  assert.equal(resParseErrTo.finished.phase, "timeout");
+  assert.equal(resParseErrTo.finished.exitCode, 124);
+
+  // 8. Job-level oversized single-line UTF-8 staged plan coverage: partial, gapped, out-of-order + overlapping, and omitted
+  const hugeLinePlan = path.join(extraRoot, "huge-line-plan (v1).md");
+  const hugeLineBody = "审".repeat(55_000); // 165,000 bytes (3 pages of 64 KiB)
+  fs.writeFileSync(hugeLinePlan, hugeLineBody, "utf8");
+  const hugeLineReal = fs.realpathSync(hugeLinePlan);
+  const fullNumberedLine = `1: ${hugeLineBody}`;
+  const fullLineTotalBytes = Buffer.byteLength(fullNumberedLine, "utf8");
+
+  // Capture exact page boundaries via read_file
+  const guardHuge = createWorkspaceAccessGuard({ cwd: workspace, storeDir: ctx.storeDir, extraReadRoots: [extraRoot] });
+  const pg1 = executeWorkspaceTool("read_file", { path: hugeLinePlan, start_line: 1, byte_offset: 0 }, { guard: guardHuge, secrets: [] });
+  const pg2 = executeWorkspaceTool("read_file", { path: hugeLinePlan, start_line: 1, byte_offset: pg1.nextByteOffset }, { guard: guardHuge, secrets: [] });
+  const pg3 = executeWorkspaceTool("read_file", { path: hugeLinePlan, start_line: 1, byte_offset: pg2.nextByteOffset }, { guard: guardHuge, secrets: [] });
+  assert.equal(pg3.nextByteOffset, undefined);
+  assert.ok(pg1.nextByteOffset > 0 && pg2.nextByteOffset > pg1.nextByteOffset && pg2.nextByteOffset < fullLineTotalBytes);
+
+  // 8a. Partial first page only => rejected
+  const jobHugePart = makeHttpTestJob("job-g8-huge-part", workspace, ctx, provider);
+  let hpStep = 0;
+  const resHugePart = await executeHttpChatJob(
+    jobHugePart,
+    { provider, extraReadRoots: [extraRoot], options: { model: "m1", prompt: "huge-part", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      fetchImpl: async () => {
+        hpStep++;
+        if (hpStep === 1) return jsonResp(toolCallMsg([{ id: "hp1", name: "read_file", args: { path: hugeLinePlan, start_line: 1, byte_offset: 0 } }]));
+        return jsonResp(finalMsg("VERDICT: PASS"));
+      }
+    }
+  );
+  assert.equal(resHugePart.code, 0);
+  assert.deepEqual(resHugePart.finished.workspaceInspection.readFiles, [hugeLineReal]);
+  assert.deepEqual(resHugePart.finished.workspaceInspection.fullyReadFiles, []);
+  assert.equal(detectUninspectedPlanReview({ jobMeta: resHugePart.finished, stagedPlanSnapshotPath: hugeLinePlan }).uninspected, true);
+
+  // 8b. Gapped (page 1 + page 3, skipping page 2) => rejected
+  const jobHugeGap = makeHttpTestJob("job-g8-huge-gap", workspace, ctx, provider);
+  let hgStep = 0;
+  const resHugeGap = await executeHttpChatJob(
+    jobHugeGap,
+    { provider, extraReadRoots: [extraRoot], options: { model: "m1", prompt: "huge-gap", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      fetchImpl: async () => {
+        hgStep++;
+        if (hgStep === 1) return jsonResp(toolCallMsg([{ id: "hg1", name: "read_file", args: { path: hugeLinePlan, start_line: 1, byte_offset: 0 } }]));
+        if (hgStep === 2) return jsonResp(toolCallMsg([{ id: "hg2", name: "read_file", args: { path: hugeLinePlan, start_line: 1, byte_offset: pg2.nextByteOffset } }]));
+        return jsonResp(finalMsg("VERDICT: PASS"));
+      }
+    }
+  );
+  assert.equal(resHugeGap.code, 0);
+  assert.deepEqual(resHugeGap.finished.workspaceInspection.fullyReadFiles, []);
+  assert.equal(detectUninspectedPlanReview({ jobMeta: resHugeGap.finished, stagedPlanSnapshotPath: hugeLinePlan }).uninspected, true);
+
+  // 8c. Out-of-order + overlapping (tail overlapping page 2, page 1, overlapping page 2 starting 3 bytes before pg1.nextByteOffset) => accepted!
+  const overlapOffset = pg1.nextByteOffset - 3; // valid 3-byte UTF-8 boundary ("审")
+  const overlapTailOffset = pg2.nextByteOffset - 6; // overlaps end of overlapping page 2 with zero gap
+  const jobHugeFull = makeHttpTestJob("job-g8-huge-full", workspace, ctx, provider);
+  let hfStep = 0;
+  const resHugeFull = await executeHttpChatJob(
+    jobHugeFull,
+    { provider, extraReadRoots: [extraRoot], options: { model: "m1", prompt: "huge-full", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      fetchImpl: async () => {
+        hfStep++;
+        if (hfStep === 1) return jsonResp(toolCallMsg([{ id: "hf3", name: "read_file", args: { path: hugeLinePlan, start_line: 1, byte_offset: overlapTailOffset } }]));
+        if (hfStep === 2) return jsonResp(toolCallMsg([{ id: "hf1", name: "read_file", args: { path: hugeLinePlan, start_line: 1, byte_offset: 0 } }]));
+        if (hfStep === 3) return jsonResp(toolCallMsg([{ id: "hf2", name: "read_file", args: { path: hugeLinePlan, start_line: 1, byte_offset: overlapOffset } }]));
+        return jsonResp(finalMsg("VERDICT: PASS"));
+      }
+    }
+  );
+  assert.equal(resHugeFull.code, 0);
+  assert.deepEqual(resHugeFull.finished.workspaceInspection.fullyReadFiles, [hugeLineReal]);
+  assert.equal(detectUninspectedPlanReview({ jobMeta: resHugeFull.finished, stagedPlanSnapshotPath: hugeLinePlan }).uninspected, false);
+
+  // 8d. Omitted final byte page (tight maxContextBytes admits page 1+2 but omits page 3) => rejected!
+  const jobHugeOmit = makeHttpTestJob("job-g8-huge-omit", workspace, ctx, provider);
+  let hoStep = 0;
+  const resHugeOmit = await executeHttpChatJob(
+    jobHugeOmit,
+    { provider, extraReadRoots: [extraRoot], options: { model: "m1", prompt: "huge-omit", sandbox: "read-only" }, secrets: [] },
+    "sk-test",
+    ctx,
+    {
+      maxContextBytes: 155_000,
+      fetchImpl: async () => {
+        hoStep++;
+        if (hoStep === 1) return jsonResp(toolCallMsg([{ id: "ho1", name: "read_file", args: { path: hugeLinePlan, start_line: 1, byte_offset: 0 } }]));
+        if (hoStep === 2) return jsonResp(toolCallMsg([{ id: "ho2", name: "read_file", args: { path: hugeLinePlan, start_line: 1, byte_offset: pg1.nextByteOffset } }]));
+        if (hoStep === 3) return jsonResp(toolCallMsg([{ id: "ho3", name: "read_file", args: { path: hugeLinePlan, start_line: 1, byte_offset: pg2.nextByteOffset } }]));
+        return jsonResp(finalMsg("VERDICT: PASS"));
+      }
+    }
+  );
+  assert.equal(resHugeOmit.code, 0);
+  assert.equal(resHugeOmit.finished.toolBudget.stopReason, "context_budget");
+  assert.deepEqual(resHugeOmit.finished.workspaceInspection.fullyReadFiles, []);
+  assert.equal(detectUninspectedPlanReview({ jobMeta: resHugeOmit.finished, stagedPlanSnapshotPath: hugeLinePlan }).uninspected, true);
+
+  // 8e. End-to-end codex-audit.mjs with spaces & parentheses in stateDir/plan path
+  const spacedStateDir = path.join(brainRoot, "conv (spaced path)", "workflow");
+  fs.mkdirSync(spacedStateDir, { recursive: true });
+  assert.equal((await runAudit(["step", "--state-dir", spacedStateDir, "--stage", "intake"])).status, 0);
+  assert.equal((await runAudit(["step", "--state-dir", spacedStateDir, "--stage", "clarify"])).status, 0);
+  assert.equal((await runAudit(["step", "--state-dir", spacedStateDir, "--stage", "plan_v1"])).status, 0);
+  const okSpaced = await runAudit(
+    ["plan", "--round", "1", "--state-dir", spacedStateDir, "--file", bigPlanFile, "--provider", "http-audit"],
+    { FAKE_PLAN_MODE: "full_snap" }
+  );
+  assert.equal(okSpaced.status, 0, okSpaced.stderr);
 });
 

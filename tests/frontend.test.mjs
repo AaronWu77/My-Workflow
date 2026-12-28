@@ -35,6 +35,17 @@ import {
 import { renderVendorIcon, resolveVendorIconKey } from "../mcp/ui/settings/icons.js";
 import { renderModelPickerPopover } from "../mcp/ui/settings/picker.js";
 import {
+  OPTICAL_LED_PALETTES,
+  PX_ICONS,
+  buildCornerReticles,
+  buildPxIcon,
+  createOpticalMeterManager,
+  formatDisplayVersion,
+  hash2d,
+  paintOpticalLedMeter
+} from "../mcp/ui/visual-primitives.js";
+import { resolveQuotaMeterTone } from "../mcp/ui/settings/render-usage.js";
+import {
   SLIDER_KNOB_INSET_PX,
   SLIDER_TRACK_HEIGHT_PX,
   SLIDER_VENDOR_PALETTES,
@@ -2259,7 +2270,9 @@ test("Tab 3 renders <progress> 5h/7d bars, API stats/spend, job detail <dialog>,
   assert.equal(bars.length, 2);
   assert.equal(bars[0].getAttribute("max"), "100");
   assert.equal(bars[0].getAttribute("value"), "82");
-  assert.ok(bars[0].getAttribute("aria-labelledby"));
+  assert.equal(bars[0].className, "sr-only");
+  assert.ok(bars[0].getAttribute("aria-label"));
+  assert.equal(bars[0].getAttribute("tabindex"), null);
   assert.equal(bars[1].getAttribute("value"), "64");
   ctrl.dispose();
 });
@@ -2783,18 +2796,35 @@ test("v2.0.0 Tab 1 shows 4 plain-Chinese review policies, un-migrated strict_2 d
   await ctrl.loadSettings();
 
   const orchPanel = rootEl.querySelector("#cc-panel-orchestration");
-  const policySelect = orchPanel.querySelector('[data-focus-key="policy:plan"]');
-  const policyOpts = policySelect.querySelectorAll("option");
+  const policyGroup = orchPanel.querySelector("#cc-policy-plan");
+  assert.ok(policyGroup);
+  assert.equal(policyGroup.getAttribute("role"), "radiogroup");
+  const policyRadios = policyGroup.querySelectorAll('[role="radio"]');
   assert.deepEqual(
-    policyOpts.map((o) => ({ value: o.value, label: o.textContent })),
+    policyRadios.map((b) => ({
+      value: b.getAttribute("data-policy-value"),
+      label: b.textContent,
+      focusKey: b.getAttribute("data-focus-key")
+    })),
     [
-      { value: "converge_5", label: "5轮智能收敛" },
-      { value: "converge_3", label: "3轮智能收敛" },
-      { value: "pass_early", label: "2轮智能收敛" },
-      { value: "quick_1", label: "1轮快速模式" }
+      { value: "converge_5", label: "5轮智能收敛", focusKey: "policy:plan:converge_5" },
+      { value: "converge_3", label: "3轮智能收敛", focusKey: "policy:plan:converge_3" },
+      { value: "pass_early", label: "2轮智能收敛", focusKey: "policy:plan:pass_early" },
+      { value: "quick_1", label: "1轮快速模式", focusKey: "policy:plan:quick_1" }
     ]
   );
-  assert.equal(policySelect.value, "pass_early", "un-migrated strict_2 must display pass_early selected");
+  const checkedPlanRadio = policyGroup.querySelector('[aria-checked="true"]');
+  assert.equal(
+    checkedPlanRadio?.getAttribute("data-policy-value"),
+    "pass_early",
+    "un-migrated strict_2 must display pass_early checked"
+  );
+  assert.equal(checkedPlanRadio?.getAttribute("tabindex"), "0");
+  assert.ok(
+    policyRadios
+      .filter((b) => b !== checkedPlanRadio)
+      .every((b) => b.getAttribute("aria-checked") === "false" && b.getAttribute("tabindex") === "-1")
+  );
 
   const planPop = orchPanel.querySelector("#cc-picker-plan");
   const planSlider = planPop.querySelector(".effort-range-slider");
@@ -2971,7 +3001,10 @@ test("v2.0.0 DSH Provider Editor: 1-row-per-model <fieldset>/<legend>, dynamic �
   assert.match(orRow._fields.hintEl.textContent, /当前端点不支持: xhigh, max/);
 
   // Add duplicate upstream ID -> inline rejection, NO saveProvider call
-  dlg2.querySelectorAll("button").find((b) => b.textContent === "+ 添加模型").onclick();
+  const addModelBtn = dlg2.querySelectorAll("button").find((b) => b.textContent === "添加模型");
+  assert.ok(addModelBtn, "Add model button must render with label 添加模型");
+  assert.equal(addModelBtn.querySelector(".hw-px-icon")?.tagName, "SVG", "Add model button must prepend pixel plus icon");
+  addModelBtn.onclick();
   const orRows = dlg2.querySelectorAll(".model-row");
   const dupRow = orRows[orRows.length - 1];
   dupRow._fields.aliasField.value = "gpt-5-dup";
@@ -3287,7 +3320,7 @@ test("v1.2.0 topology rail renders vendor themes, saving chip, click focusStageC
   rootEl.querySelector('[data-topo-stage="code"]').onclick();
   assert.equal(ctrl.state.focusedStage, "code");
   assert.deepEqual(rootEl.querySelector("#stage-card-code").scrollCalls, [{ behavior: "smooth", block: "nearest" }]);
-  assert.equal(doc.activeElement, rootEl.querySelector('[data-focus-key="policy:code"]'));
+  assert.equal(doc.activeElement, rootEl.querySelector("#cc-policy-code").querySelector('[aria-checked="true"]'));
 
   // Saving chip appears while save is in-flight
   const savePromise = ctrl.updateReviewPolicy("plan", "quick_1");
@@ -6274,7 +6307,7 @@ test("v2.5.0 upgrade banner detects X-My-Workflow-Version mismatch on 200 and 30
     renderFn = createPanelRenderer({ rootEl, controller: ctrl });
 
     assert.equal(typeof CLIENT_VERSION, "string");
-    assert.equal(CLIENT_VERSION, "3.2.0");
+    assert.equal(CLIENT_VERSION, "3.3.0");
     await ctrl.refreshSnapshot({ force: true });
     assert.equal(rootEl.querySelector(".upgrade-banner"), null);
 
@@ -7038,7 +7071,11 @@ test("v3.0.0 16-state WCAG contrast matrix & theme hygiene for both settings.css
     assert.match(noComments, /@media\s*\(\s*forced-colors\s*:\s*active\s*\)/, `${fileName} must support forced-colors`);
 
     if (fileName === "styles.css") {
-      assert.match(noComments, /\.tab-btn\[aria-selected="true"\]\s*\{[^}]*border-color:\s*var\(--omt-control-border\)/, "styles.css selected .tab-btn must use --omt-control-border");
+      assert.match(
+        noComments,
+        /\.tab-btn\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--hw-primary-bg\);[^}]*border-color:\s*var\(--hw-primary-bg\);[^}]*color:\s*var\(--hw-primary-fg\);/,
+        "styles.css selected .tab-btn must use inverted --hw-primary-bg/--hw-primary-fg"
+      );
     }
 
     const rootProps = parseTopLevelCssProps(noComments, ":root");
@@ -7641,7 +7678,7 @@ test("v3.1.0 Control Center renders bare MY WORKFLOW + dot-matrix V3.1.0 hero wi
 
     const heroLabels = [header, ...header.querySelectorAll("[aria-label]")].map((n) => n.getAttribute("aria-label") || "");
     assert.ok(heroLabels.some((l) => /MY WORKFLOW/i.test(l)), "MY WORKFLOW dot-matrix banner must be present");
-    assert.ok(heroLabels.some((l) => /版本\s*3\.2$|V3\.2$/i.test(l)), "compact 2-digit dot-matrix V3.2 badge must be present");
+    assert.ok(heroLabels.some((l) => /版本\s*3\.3$|V3\.3$/i.test(l)), "compact 2-digit dot-matrix V3.3 badge must be present");
     assert.ok(
       header
         .querySelectorAll(".omt-led-dot")
@@ -8109,6 +8146,1871 @@ test("v3.1.0 Control Center 当前分工 overview displays configured plan/code 
     assert.equal(nav2.querySelector('[data-topo-stage="plan"]').textContent.includes("quick_1"), false);
     assert.match(nav2.querySelector('[data-topo-stage="code"]').textContent, /最多 2 轮/);
     ctrl.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("v3.3 hash2d matches verbatim slider-engine.js reference vectors and is shared without duplication", () => {
+  const vectors = [
+    [0, 0, 0.26129898824729025],
+    [1, 0, 0.008008422097191215],
+    [0, 1, 0.67041404126212],
+    [12, 3, 0.7458511805161834],
+    [43, 3, 0.2614130936563015],
+    [-1, -2, 0.10359194409102201]
+  ];
+  for (const [x, y, expected] of vectors) {
+    const actual = hash2d(x, y);
+    assert.equal(actual, expected, `hash2d(${x}, ${y}) must match verbatim reference vector`);
+    assert.equal(hash2d(x, y), expected, "hash2d must be deterministic");
+    assert.ok(actual >= 0 && actual < 1, "hash2d output must stay in [0, 1)");
+  }
+  const sliderSrc = fs.readFileSync(path.join(rootDir, "mcp", "ui", "settings", "slider-engine.js"), "utf8");
+  assert.match(sliderSrc, /import\s+\{\s*hash2d\s*\}\s+from\s+"\.\.\/visual-primitives\.js"/);
+  assert.equal(/function\s+hash2d\s*\(/.test(sliderSrc), false, "slider-engine.js must not duplicate hash2d");
+});
+
+function createOpticalTestEnv({ width = 160, height = 22, dpr = 2, hasRoundRect = true } = {}) {
+  const resizeObservers = [];
+  const mutationObservers = [];
+  const mqListeners = new Map();
+  const mqMatches = new Map([
+    ["(prefers-reduced-motion: reduce)", false],
+    ["(forced-colors: active)", false]
+  ]);
+  let nextRafId = 1;
+  const rafQueue = new Map();
+  const cancelledRafIds = [];
+  let docHidden = false;
+  let curWidth = width;
+  let curHeight = height;
+
+  function makeMockCtx() {
+    const record = {
+      setTransformCalls: [],
+      clearRectCalls: [],
+      radialGradients: [],
+      fillRectCalls: [],
+      roundRectCalls: 0,
+      rectCalls: 0,
+      fills: []
+    };
+    let currentStyle = "";
+    let lastShape = null;
+    const ctx = {
+      _record: record,
+      set fillStyle(v) {
+        currentStyle = v;
+      },
+      get fillStyle() {
+        return currentStyle;
+      },
+      setTransform(...args) {
+        record.setTransformCalls.push(args);
+      },
+      clearRect(...args) {
+        record.clearRectCalls.push(args);
+        record.fills = [];
+      },
+      createRadialGradient(...args) {
+        const stops = [];
+        const grad = {
+          args,
+          stops,
+          addColorStop(offset, color) {
+            stops.push({ offset, color });
+          }
+        };
+        record.radialGradients.push(grad);
+        return grad;
+      },
+      fillRect(x, y, w, h) {
+        record.fillRectCalls.push({ x, y, w, h, fill: currentStyle });
+      },
+      beginPath() {
+        lastShape = null;
+      },
+      rect(x, y, w, h) {
+        record.rectCalls += 1;
+        lastShape = { x, y, w, h, r: 0, kind: "rect" };
+      },
+      fill() {
+        if (lastShape) {
+          record.fills.push({ ...lastShape, fill: currentStyle });
+        }
+      }
+    };
+    if (hasRoundRect) {
+      ctx.roundRect = (x, y, w, h, r) => {
+        record.roundRectCalls += 1;
+        lastShape = { x, y, w, h, r, kind: "roundRect" };
+      };
+    }
+    return ctx;
+  }
+
+  class EnvNode {
+    constructor(nodeType, tagName = "") {
+      this.nodeType = nodeType;
+      this.tagName = tagName.toUpperCase();
+      this.attrs = {};
+      this.children = [];
+      this.parentNode = null;
+      this.className = "";
+      this.id = "";
+      this._textContent = "";
+      this._isConnected = false;
+      this.width = 0;
+      this.height = 0;
+      this._ctx = this.tagName === "CANVAS" ? makeMockCtx() : null;
+      this.dataset = {};
+      this.style = {
+        _map: new Map(),
+        setProperty(k, v) { this._map.set(k, String(v)); },
+        getPropertyValue(k) { return this._map.get(k) || ""; },
+        removeProperty(k) { this._map.delete(k); }
+      };
+      this.disabled = false;
+      this.selected = false;
+      this.checked = false;
+      this.open = false;
+      this.value = "";
+      this.scrollTop = 0;
+      this.scrollLeft = 0;
+      this.scrollCalls = [];
+      this._listeners = new Map();
+    }
+    get parentElement() {
+      return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+    }
+    get isConnected() {
+      return this._isConnected;
+    }
+    setConnectedTree(flag) {
+      this._isConnected = flag;
+      for (const ch of this.children) ch.setConnectedTree?.(flag);
+    }
+    get hidden() {
+      if (!Object.prototype.hasOwnProperty.call(this.attrs, "hidden")) return false;
+      return this.attrs.hidden === "until-found" ? "until-found" : true;
+    }
+    set hidden(v) {
+      if (v === "until-found") this.attrs.hidden = "until-found";
+      else if (v) this.attrs.hidden = "";
+      else delete this.attrs.hidden;
+    }
+    get textContent() {
+      if (this.nodeType === 3) return this._textContent;
+      if (this.children.length === 0) return this._textContent;
+      return this.children.map((c) => c.textContent).join("");
+    }
+    set textContent(v) {
+      this._textContent = String(v ?? "");
+      for (const prev of this.children) {
+        prev.parentNode = null;
+        prev.setConnectedTree?.(false);
+      }
+      this.children = [];
+    }
+    set innerHTML(_v) {
+      throw new Error("innerHTML assignment is forbidden");
+    }
+    setAttribute(k, v) {
+      const s = String(v);
+      this.attrs[k] = s;
+      if (k === "id") this.id = s;
+      if (k === "class") this.className = s;
+      if (k === "open") this.open = true;
+      if (k.startsWith("data-")) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        this.dataset[camel] = s;
+      }
+    }
+    getAttribute(k) {
+      if (k === "class") return this.className;
+      if (k === "id") return this.id;
+      return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+    }
+    hasAttribute(k) {
+      if (k === "class") return Boolean(this.className);
+      if (k === "id") return Boolean(this.id);
+      return Object.prototype.hasOwnProperty.call(this.attrs, k);
+    }
+    removeAttribute(k) {
+      delete this.attrs[k];
+      if (k === "open") this.open = false;
+      if (k.startsWith("data-")) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        delete this.dataset[camel];
+      }
+    }
+    toggleAttribute(k, force) {
+      const shouldSet = force === undefined ? !this.hasAttribute(k) : Boolean(force);
+      if (shouldSet) this.setAttribute(k, "");
+      else this.removeAttribute(k);
+      return shouldSet;
+    }
+    append(...items) {
+      for (const item of items) {
+        if (item == null) continue;
+        if (item.nodeType === 11) {
+          for (const fragChild of [...item.children]) this.appendChild(fragChild);
+        } else if (typeof item === "string") {
+          const t = new EnvNode(3);
+          t._textContent = item;
+          this.appendChild(t);
+        } else {
+          this.appendChild(item);
+        }
+      }
+    }
+    appendChild(child) {
+      if (child.parentNode) {
+        child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+      }
+      child.parentNode = this;
+      child.setConnectedTree?.(this._isConnected);
+      this.children.push(child);
+      if (this.tagName === "SELECT" && child.tagName === "OPTION" && (child.selected || !this.value)) {
+        this.value = child.value;
+      }
+      return child;
+    }
+    replaceChildren(...items) {
+      for (const prev of this.children) {
+        prev.parentNode = null;
+        prev.setConnectedTree?.(false);
+      }
+      this.children = [];
+      this.append(...items);
+    }
+    remove() {
+      if (this.parentNode) {
+        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+        this.parentNode = null;
+        this.setConnectedTree(false);
+      }
+    }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const list = this._listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+    dispatchEvent(ev) {
+      const event = typeof ev === "string" ? { type: ev } : ev;
+      if (!event.target) event.target = this;
+      if (!event.currentTarget) event.currentTarget = this;
+      for (const fn of [...(this._listeners.get(event.type) || [])]) fn(event);
+      if (typeof this[`on${event.type}`] === "function") this[`on${event.type}`](event);
+    }
+    focus() {
+      if (!this.disabled) doc.activeElement = this;
+    }
+    scrollIntoView(opts) {
+      this.scrollCalls.push(opts);
+    }
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: curWidth, height: curHeight };
+    }
+    getContext(kind) {
+      return kind === "2d" ? this._ctx : null;
+    }
+    matches(sel) {
+      if (sel === ":popover-open") return Boolean(this._popoverOpen);
+      return false;
+    }
+    showModal() {
+      this.open = true;
+      this.isModal = true;
+      this.setAttribute("open", "");
+    }
+    close(returnVal) {
+      if (returnVal !== undefined) this.returnValue = String(returnVal);
+      this.open = false;
+      this.isModal = false;
+      this.removeAttribute("open");
+      this.dispatchEvent({ type: "close" });
+    }
+    showPopover() {
+      this._popoverOpen = true;
+      this.dispatchEvent({ type: "toggle", newState: "open", oldState: "closed", currentTarget: this });
+    }
+    hidePopover() {
+      this._popoverOpen = false;
+      this.dispatchEvent({ type: "toggle", newState: "closed", oldState: "open", currentTarget: this });
+    }
+    querySelectorAll(selector) {
+      const results = [];
+      const idMatch = /^#([a-zA-Z0-9_-]+)$/.exec(selector);
+      const attrMatch = /^(?:([a-zA-Z0-9_-]+))?\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(selector);
+      const clsMatch = /^\.([a-zA-Z0-9_-]+)$/.exec(selector);
+      const walk = (node) => {
+        for (const ch of node.children) {
+          if (ch.nodeType === 1) {
+            if (idMatch) {
+              if (ch.id === idMatch[1]) results.push(ch);
+            } else if (attrMatch) {
+              const tagOk = !attrMatch[1] || ch.tagName === attrMatch[1].toUpperCase();
+              const val = ch.getAttribute(attrMatch[2]);
+              if (tagOk && val !== null && (attrMatch[3] === undefined || val === attrMatch[3].replace(/\\(.)/g, "$1"))) {
+                results.push(ch);
+              }
+            } else if (clsMatch) {
+              if (ch.className.split(/\s+/).includes(clsMatch[1])) results.push(ch);
+            } else if (ch.tagName === selector.toUpperCase()) {
+              results.push(ch);
+            }
+            walk(ch);
+          }
+        }
+      };
+      walk(this);
+      return results;
+    }
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] || null;
+    }
+  }
+
+  class MockResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = new Set();
+      this.disconnected = false;
+      resizeObservers.push(this);
+    }
+    observe(target) {
+      this.targets.add(target);
+    }
+    unobserve(target) {
+      this.targets.delete(target);
+    }
+    disconnect() {
+      this.disconnected = true;
+      this.targets.clear();
+    }
+  }
+
+  class MockMutationObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.observed = [];
+      this.disconnected = false;
+      mutationObservers.push(this);
+    }
+    observe(target, opts) {
+      this.observed.push({ target, opts });
+    }
+    disconnect() {
+      this.disconnected = true;
+      this.observed = [];
+    }
+  }
+
+  const documentElement = new EnvNode(1, "html");
+  documentElement.setConnectedTree(true);
+  documentElement.setAttribute("data-theme", "light");
+  documentElement.setAttribute("data-palette", "slate");
+  const body = new EnvNode(1, "body");
+  documentElement.appendChild(body);
+
+  const win = {
+    devicePixelRatio: dpr,
+    ResizeObserver: MockResizeObserver,
+    MutationObserver: MockMutationObserver,
+    matchMedia(query) {
+      if (!mqListeners.has(query)) mqListeners.set(query, new Set());
+      return {
+        media: query,
+        get matches() {
+          return Boolean(mqMatches.get(query));
+        },
+        addEventListener(type, fn) {
+          if (type === "change") mqListeners.get(query).add(fn);
+        },
+        removeEventListener(type, fn) {
+          if (type === "change") mqListeners.get(query).delete(fn);
+        }
+      };
+    },
+    requestAnimationFrame(cb) {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      cancelledRafIds.push(id);
+      rafQueue.delete(id);
+    }
+  };
+
+  const doc = {
+    documentElement,
+    body,
+    defaultView: win,
+    activeElement: null,
+    get hidden() {
+      return docHidden;
+    },
+    set hidden(v) {
+      docHidden = Boolean(v);
+    },
+    createElement(tag) {
+      return new EnvNode(1, tag);
+    },
+    createElementNS(ns, tag) {
+      const n = new EnvNode(1, tag);
+      n.namespaceURI = ns;
+      return n;
+    },
+    createTextNode(text) {
+      const n = new EnvNode(3);
+      n._textContent = String(text ?? "");
+      return n;
+    },
+    createDocumentFragment() {
+      return new EnvNode(11);
+    }
+  };
+  win.document = doc;
+
+  return {
+    doc,
+    win,
+    body,
+    documentElement,
+    resizeObservers,
+    mutationObservers,
+    cancelledRafIds,
+    get pendingRafCount() {
+      return rafQueue.size;
+    },
+    setViewportSize(w, h) {
+      curWidth = w;
+      curHeight = h;
+    },
+    triggerResize(targets) {
+      for (const ro of resizeObservers) {
+        if (ro.disconnected) continue;
+        const hits = targets.filter((t) => ro.targets.has(t)).map((target) => ({ target }));
+        if (hits.length > 0) ro.cb(hits);
+      }
+    },
+    triggerMutation() {
+      for (const mo of mutationObservers) {
+        if (!mo.disconnected) mo.cb([]);
+      }
+    },
+    setMedia(query, matches) {
+      mqMatches.set(query, Boolean(matches));
+      for (const fn of [...(mqListeners.get(query) || [])]) {
+        fn({ matches: Boolean(matches), media: query });
+      }
+    },
+    mediaListenerCount(query) {
+      return mqListeners.get(query)?.size || 0;
+    },
+    stepRaf(nowMs) {
+      const batch = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of batch) cb(nowMs);
+      return batch.length;
+    }
+  };
+}
+
+function contrastRatioHex(a, b) {
+  const parseHex = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const relLum = (hex) => {
+    const lin = parseHex(hex).map((v) => {
+      const c = v / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  };
+  const l1 = relLum(a);
+  const l2 = relLum(b);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+test("v3.3 strict <= 6px radius invariant, .hw-pane chassis, --hw-body-pad, and inverted active tab CSS contracts", () => {
+  const collectCustomProps = (css) => {
+    const map = new Map();
+    const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const re = /(--[a-z0-9-]+)\s*:\s*([^;}\n]+)/gi;
+    let m;
+    while ((m = re.exec(clean)) !== null) {
+      const name = m[1].trim();
+      const val = m[2].trim();
+      if (!map.has(name)) map.set(name, []);
+      map.get(name).push(val);
+    }
+    return map;
+  };
+
+  const validateRadiusCss = (css, label, inheritedProps = new Map()) => {
+    const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const ownProps = collectCustomProps(clean);
+    const props = new Map(inheritedProps);
+    for (const [k, vals] of ownProps.entries()) {
+      props.set(k, [...(props.get(k) || []), ...vals]);
+    }
+    const validateVal = (val, seen = new Set()) => {
+      const varRe = /^var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([^)]+))?\s*\)$/i;
+      const tokens = val.trim().match(/var\([^)]*\)|\S+/gi) || [];
+      assert.ok(tokens.length > 0, `${label} empty border-radius value`);
+      for (const token of tokens) {
+        if (token === "/" || token === "0") continue;
+        const vm = token.match(varRe);
+        if (vm) {
+          const propName = vm[1];
+          assert.equal(seen.has(propName), false, `${label} cyclic border-radius var(${propName})`);
+          const defs = props.get(propName);
+          assert.ok(defs && defs.length > 0, `${label} unresolved border-radius custom property ${propName}`);
+          const nextSeen = new Set(seen);
+          nextSeen.add(propName);
+          for (const defVal of defs) validateVal(defVal, nextSeen);
+          if (vm[2]) validateVal(vm[2].trim(), nextSeen);
+          continue;
+        }
+        const pxMatch = token.match(/^(\d+(?:\.\d+)?)px$/i);
+        assert.ok(pxMatch, `${label} forbids non-px or scientific-notation border-radius token "${token}" in "${val}"`);
+        assert.ok(Number(pxMatch[1]) <= 6, `${label} border-radius must be <= 6px, got ${val}`);
+      }
+    };
+    const re = /border-radius\s*:\s*([^;}\n]+)/gi;
+    let m;
+    let count = 0;
+    while ((m = re.exec(clean)) !== null) {
+      count += 1;
+      validateVal(m[1].trim());
+    }
+    return { count, props };
+  };
+
+  // Explicit direct & indirect (custom-property) negative fixtures
+  assert.throws(() => validateRadiusCss(".x { border-radius: 1e5px; }", "neg-sci"));
+  assert.throws(() => validateRadiusCss(".x { border-radius: 50%; }", "neg-pct"));
+  assert.throws(() => validateRadiusCss(".x { border-radius: 7px; }", "neg-7px"));
+  assert.throws(() => validateRadiusCss(".x { border-radius: 1rem; }", "neg-rem"));
+  assert.throws(() => validateRadiusCss(":root { --slider-thumb-radius: 1e5px; } .s { border-radius: var(--slider-thumb-radius); }", "neg-var-sci"));
+  assert.throws(() => validateRadiusCss(":root { --slider-thumb-radius: 999px; } .s { border-radius: var(--slider-thumb-radius); }", "neg-var-pill"));
+  assert.throws(() => validateRadiusCss(":root { --slider-thumb-radius: 50%; } .s { border-radius: var(--slider-thumb-radius); }", "neg-var-pct"));
+
+  const hwRaw = fs.readFileSync(path.join(rootDir, "mcp", "ui", "hardware.css"), "utf8");
+  const { count: hwCount, props: hwProps } = validateRadiusCss(hwRaw, "hardware.css");
+  assert.ok(hwCount > 0, "hardware.css must contain audited border-radius declarations");
+  for (const file of ["styles.css", "settings.css"]) {
+    const css = fs.readFileSync(path.join(rootDir, "mcp", "ui", file), "utf8");
+    const { count } = validateRadiusCss(css, file, hwProps);
+    assert.ok(count > 0, `${file} must contain audited border-radius declarations`);
+  }
+
+  const hwCss = fs.readFileSync(path.join(rootDir, "mcp", "ui", "hardware.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(hwCss, /--hw-body-pad:\s*8px;/);
+  assert.match(hwCss, /@media\s*\(max-width:\s*420px\)[\s\S]*--hw-body-pad:\s*4px;/);
+  assert.match(hwCss, /\.hw-pane\s*\{[^}]*border-radius:\s*6px;[^}]*overflow:\s*clip;/);
+  assert.match(hwCss, /\.hw-pane::after\s*\{/);
+  assert.match(hwCss, /\.hw-pane-inner\s*\{/);
+  assert.match(hwCss, /\.hw-key\s*\{[^}]*border-radius:\s*4px;/);
+  assert.match(hwCss, /\.is-spinning\s+svg\s*\{[^}]*animation:\s*hw-px-spin\s+0\.85s\s+steps\(8,\s*end\)\s+infinite;/);
+  assert.match(hwCss, /@keyframes\s+hw-px-spin\s*\{/);
+  assert.match(hwCss, /\.hw-meter-bezel\.led-fader-shell\s*\{[^}]*height:\s*24px;[^}]*padding:\s*0;/);
+  assert.match(hwCss, /\.hw-meter-bezel\.led-fader-shell\.sm\s*\{[^}]*height:\s*20px;[^}]*border-radius:\s*3px;/);
+  assert.match(hwCss, /\.led-fader-shell\s+canvas\.led-meter\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;/);
+  assert.equal(/omt-dm-meter/.test(hwCss), false, "obsolete SVG .omt-dm-meter rules must be removed from hardware.css");
+  assert.equal(/hw-peak-pulse/.test(hwCss), false, "obsolete hw-peak-pulse keyframes must be removed from hardware.css");
+
+  const sideCss = fs.readFileSync(path.join(rootDir, "mcp", "ui", "styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(sideCss, /body\s*\{[^}]*padding:\s*var\(--hw-body-pad\);/);
+  assert.match(sideCss, /\.shell\.hw-pane\s*\{/);
+  assert.match(sideCss, /\.shell\s*>\s*\.hw-pane-inner\s*\{/);
+  assert.match(sideCss, /\.omt-dot-canvas,\s*\.omt-topo-bg\s*\{[^}]*position:\s*absolute;/);
+  assert.equal(/@keyframes\s+omt-spin\b/.test(sideCss), false, "old button-level @keyframes omt-spin must be removed");
+  assert.match(sideCss, /\.tab-btn\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--hw-primary-bg\);[^}]*border-color:\s*var\(--hw-primary-bg\);[^}]*color:\s*var\(--hw-primary-fg\);/);
+
+  const setCss = fs.readFileSync(path.join(rootDir, "mcp", "ui", "settings.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(setCss, /body\s*\{[^}]*padding:\s*var\(--hw-body-pad\);/);
+  assert.match(setCss, /\.shell\.omt-shell\.hw-pane\s*\{/);
+  assert.match(setCss, /\.shell-content\.hw-pane-inner\s*\{/);
+  assert.match(setCss, /\.omt-dot-canvas,\s*\.omt-topo-bg\s*\{[^}]*position:\s*absolute;/);
+  assert.match(setCss, /\.cc-tablist\s+\[role="tab"\]\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--hw-primary-bg\);[^}]*border-color:\s*var\(--hw-primary-bg\);/);
+});
+
+test("v3.3 OPTICAL_LED_PALETTES WCAG >= 3:1 contrast and paintOpticalLedMeter Canvas 2D verification", () => {
+  const tones = ["accent", "ok", "info", "warn", "danger"];
+  const hwCss = fs.readFileSync(path.join(rootDir, "mcp", "ui", "hardware.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const blocks = parseCssRuleBlocks(hwCss);
+  for (const tone of tones) {
+    const lightPal = OPTICAL_LED_PALETTES[tone].light;
+    const darkPal = OPTICAL_LED_PALETTES[tone].dark;
+    const lightRule = blocks.find((b) => b.selector === `.hw-meter-tone-${tone}`);
+    const darkRule = blocks.find((b) => b.selector === `[data-theme="dark"] .hw-meter-tone-${tone}`);
+    assert.ok(lightRule && darkRule, `hardware.css must define light/dark tone rules for ${tone}`);
+    for (const stop of ["bright", "main", "dim"]) {
+      assert.ok(
+        contrastRatioHex(lightPal[stop], "#eef1f6") >= 3.0,
+        `Light OPTICAL_LED_PALETTES.${tone}.${stop} (${lightPal[stop]}) < 3:1 vs #eef1f6`
+      );
+      assert.ok(
+        contrastRatioHex(darkPal[stop], "#0a0c10") >= 3.0,
+        `Dark OPTICAL_LED_PALETTES.${tone}.${stop} (${darkPal[stop]}) < 3:1 vs #0a0c10`
+      );
+      assert.match(lightRule.body, new RegExp(`--hw-led-${stop}:\\s*${lightPal[stop]}\\s*;`, "i"));
+      assert.match(darkRule.body, new RegExp(`--hw-led-${stop}:\\s*${darkPal[stop]}\\s*;`, "i"));
+    }
+  }
+
+  // DPR >= 2 clamp (devicePixelRatio: 1 -> dpr=2) & adaptive 4-row grid width scaling
+  const envSmall = createOpticalTestEnv({ width: 120, height: 22, dpr: 1 });
+  const cSmall = envSmall.doc.createElement("canvas");
+  assert.equal(paintOpticalLedMeter(cSmall, 0.5, "ok", { isDark: false, forcedColors: false, detents: 0, win: envSmall.win }), true);
+  assert.equal(cSmall.width, 240);
+  assert.equal(cSmall.height, 44);
+  assert.deepEqual(cSmall._ctx._record.setTransformCalls.at(-1), [2, 0, 0, 2, 0, 0]);
+  assert.equal(cSmall._ctx._record.radialGradients.length, 1);
+  assert.equal(cSmall._ctx._record.fills.length % 4, 0);
+  const colsSmall = cSmall._ctx._record.fills.length / 4;
+  // Default ticks (25%, 50%, 75%) appear only on rows 1 & 2
+  const defaultTickCols = new Set([
+    Math.round((colsSmall - 1) * 0.25),
+    Math.round((colsSmall - 1) * 0.5),
+    Math.round((colsSmall - 1) * 0.75)
+  ]);
+  const unlitTicksSmall = cSmall._ctx._record.fills.filter((f) => f.fill === "rgba(15, 23, 42, 0.24)");
+  assert.ok(unlitTicksSmall.length > 0 && unlitTicksSmall.length <= defaultTickCols.size * 2);
+
+  // Wider DPR 3 canvas produces larger backing buffer & more columns, plus custom detents=6 ticks
+  const envWide = createOpticalTestEnv({ width: 240, height: 22, dpr: 3 });
+  const cWide = envWide.doc.createElement("canvas");
+  assert.equal(paintOpticalLedMeter(cWide, 0.25, "info", { isDark: true, forcedColors: false, detents: 6, win: envWide.win }), true);
+  assert.equal(cWide.width, 720);
+  assert.equal(cWide.height, 66);
+  const colsWide = cWide._ctx._record.fills.length / 4;
+  assert.ok(colsWide > colsSmall, `wider canvas must increase adaptive column count (${colsWide} > ${colsSmall})`);
+  const darkTicks = cWide._ctx._record.fills.filter((f) => f.fill === "rgba(255, 255, 255, 0.20)");
+  assert.ok(darkTicks.length >= 4, "custom detents=6 must draw interior ticks on middle rows in unlit area");
+
+  // ratio === null: unavailable (no glow, only unlit + ticks)
+  const cNull = envSmall.doc.createElement("canvas");
+  assert.equal(paintOpticalLedMeter(cNull, null, "warn", { isDark: false, forcedColors: false, detents: 4, win: envSmall.win }), true);
+  assert.equal(cNull._ctx._record.radialGradients.length, 0);
+  const nullColors = new Set(cNull._ctx._record.fills.map((f) => f.fill));
+  assert.deepEqual(nullColors, new Set(["rgba(15, 23, 42, 0.09)", "rgba(15, 23, 42, 0.24)"]));
+
+  // Forced Colors: system colors only, zero radial glow
+  const cForced = envSmall.doc.createElement("canvas");
+  assert.equal(paintOpticalLedMeter(cForced, 0.5, "danger", { isDark: true, forcedColors: true, detents: 4, win: envSmall.win }), true);
+  assert.equal(cForced._ctx._record.radialGradients.length, 0);
+  const forcedColors = new Set(cForced._ctx._record.fills.map((f) => f.fill));
+  assert.ok(forcedColors.has("Highlight"));
+  assert.ok(forcedColors.has("GrayText"));
+  assert.ok(forcedColors.has("CanvasText"));
+
+  // ctx.rect fallback when roundRect is unavailable, and < 4px rect / missing context return false
+  const envNoRR = createOpticalTestEnv({ width: 120, height: 18, dpr: 2, hasRoundRect: false });
+  const cNoRR = envNoRR.doc.createElement("canvas");
+  assert.equal(paintOpticalLedMeter(cNoRR, 0.6, "accent", { isDark: false, forcedColors: false, win: envNoRR.win }), true);
+  assert.equal(cNoRR._ctx._record.roundRectCalls, 0);
+  assert.equal(cNoRR._ctx._record.rectCalls, cNoRR._ctx._record.fills.length);
+  envNoRR.setViewportSize(2, 2);
+  assert.equal(paintOpticalLedMeter(cNoRR, 0.6, "accent", { win: envNoRR.win }), false);
+  assert.equal(paintOpticalLedMeter({ getBoundingClientRect: () => ({ width: 100, height: 20 }), getContext: () => null }, 0.5), false);
+});
+
+test("v3.3 createOpticalMeterManager: in-place resize, mid-animation reduced-motion, theme/palette MutationObserver, forced-colors, hidden ancestry, and dispose", () => {
+  const env = createOpticalTestEnv({ width: 140, height: 22, dpr: 2 });
+  const manager = createOpticalMeterManager(env.doc, env.win);
+  const host = env.doc.createElement("div");
+  env.body.appendChild(host);
+
+  // Initial mount at 0.8 -> immediate paint, no rAF
+  const active1 = new Set();
+  const shell1 = manager.mount("m1", { ratio: 0.8, tone: "ok", size: "md", detents: 4, ariaLabel: "主进度" }, active1);
+  host.appendChild(shell1);
+  manager.commit(active1);
+  assert.equal(shell1.getAttribute("data-meter-key"), "m1");
+  assert.equal(shell1.getAttribute("data-meter-tone"), "ok");
+  assert.equal(shell1.getAttribute("data-meter-ratio"), "0.8000");
+  assert.equal(shell1.getAttribute("data-meter-detents"), "4");
+  assert.equal(shell1.className, "hw-meter-bezel led-fader-shell is-glow-ok");
+  const canvas = shell1.querySelector("canvas");
+  const prog = shell1.querySelector("progress");
+  assert.equal(canvas.className, "led-meter");
+  assert.equal(canvas.getAttribute("aria-hidden"), "true");
+  assert.equal(prog.className, "sr-only");
+  assert.equal(prog.getAttribute("max"), "100");
+  assert.equal(prog.getAttribute("value"), "80");
+  assert.equal(prog.getAttribute("aria-label"), "主进度");
+  assert.equal(prog.getAttribute("tabindex"), null);
+  assert.equal(prog.textContent, "");
+  assert.equal(env.pendingRafCount, 0);
+
+  // Start spring 0.8 -> 0.1 and run until settled
+  const active2 = new Set();
+  const shell2 = manager.mount("m1", { ratio: 0.1, tone: "warn", size: "md", detents: 4, ariaLabel: "主进度" }, active2);
+  assert.equal(shell2, shell1, "same key must reuse persistent shell/canvas");
+  assert.equal(shell2.querySelector("canvas"), canvas);
+  manager.commit(active2);
+  assert.equal(env.pendingRafCount, 1);
+
+  let now = 1000;
+  for (let i = 0; i < 120 && env.pendingRafCount > 0; i += 1) {
+    now += 16;
+    env.stepRaf(now);
+  }
+  assert.equal(env.pendingRafCount, 0, "critically damped spring must settle cleanly");
+  const settledLitRatio = () => {
+    const fills = canvas._ctx._record.fills;
+    const cols = fills.length / 4;
+    const lit = fills.filter((f) => f.fill !== "rgba(15, 23, 42, 0.09)" && f.fill !== "rgba(15, 23, 42, 0.24)" && f.fill !== "rgba(255, 255, 255, 0.075)" && f.fill !== "rgba(255, 255, 255, 0.20)").length;
+    return lit / (cols * 4);
+  };
+  const settledColsBefore = canvas._ctx._record.fills.length / 4;
+  const settledFillBefore = settledLitRatio();
+  assert.ok(settledFillBefore > 0.05 && settledFillBefore < 0.2, `expected settled ratio near 0.1, got ${settledFillBefore}`);
+
+  // In-place resize repaint after spring settles updates backing buffer & cols WITHOUT mutating spring state
+  canvas._ctx._record.fills = [];
+  env.setViewportSize(260, 22);
+  env.triggerResize([shell1]);
+  assert.equal(canvas.width, 520);
+  assert.ok(canvas._ctx._record.fills.length / 4 > settledColsBefore);
+  assert.equal(env.pendingRafCount, 0, "resize must repaint in-place without scheduling spring rAF");
+  const settledFillAfterResize = settledLitRatio();
+  assert.ok(Math.abs(settledFillAfterResize - 0.1) < 0.06, `resize must preserve settled 0.1 fill ratio, got ${settledFillAfterResize}`);
+
+  // 1) Pure mid-animation Reduced Motion transition (NO intervening commit before disabling reduced-motion!):
+  //    0.1 -> 0.85, advance 6 frames, toggle reduced-motion=true, immediately toggle reduced-motion=false,
+  //    then start 0.85 -> 0.2 and verify step-by-step trajectory matches a fresh settled meter (proving onReducedMotionChange zeroed velocity!)
+  const active3 = new Set();
+  manager.mount("m1", { ratio: 0.85, tone: "accent", size: "md", detents: 4, ariaLabel: "主进度" }, active3);
+  manager.commit(active3);
+  assert.equal(env.pendingRafCount, 1);
+  for (let i = 1; i <= 6; i += 1) env.stepRaf(now + i * 16);
+  const midFill = settledLitRatio();
+  assert.ok(midFill > 0.25 && midFill < 0.75, `expected mid-animation fill between 0.25 and 0.75, got ${midFill}`);
+  assert.equal(env.pendingRafCount, 1);
+
+  const cancelledBefore = env.cancelledRafIds.length;
+  canvas._ctx._record.fills = [];
+  env.setMedia("(prefers-reduced-motion: reduce)", true);
+  assert.ok(env.cancelledRafIds.length > cancelledBefore, "reduced-motion=true must cancel pending rAF");
+  assert.equal(env.pendingRafCount, 0);
+  const snappedFill = settledLitRatio();
+  assert.ok(snappedFill > 0.8, `reduced-motion=true must snap & repaint immediately at 0.85, got ${snappedFill}`);
+
+  // Immediately toggle reduced-motion back to false with NO intervening commit(), then start 0.85 -> 0.2
+  env.setMedia("(prefers-reduced-motion: reduce)", false);
+  assert.equal(env.pendingRafCount, 0);
+
+  const refEnv = createOpticalTestEnv({ width: 260, height: 22, dpr: 2 });
+  const refMgr = createOpticalMeterManager(refEnv.doc, refEnv.win);
+  const refActive = new Set();
+  const refShell = refMgr.mount("ref", { ratio: 0.85, tone: "accent", size: "md", detents: 4 }, refActive);
+  refEnv.body.appendChild(refShell);
+  refMgr.commit(refActive);
+  refMgr.mount("ref", { ratio: 0.2, tone: "accent", size: "md", detents: 4 }, refActive);
+  refMgr.commit(refActive);
+
+  const active4 = new Set();
+  manager.mount("m1", { ratio: 0.2, tone: "accent", size: "md", detents: 4, ariaLabel: "主进度" }, active4);
+  manager.commit(active4);
+  assert.equal(env.pendingRafCount, 1, "subsequent target change after reduced-motion=false must resume spring");
+  const litOf = (c) => {
+    const fills = c._ctx._record.fills;
+    return fills.filter(
+      (f) =>
+        f.fill !== "rgba(15, 23, 42, 0.09)" &&
+        f.fill !== "rgba(15, 23, 42, 0.24)" &&
+        f.fill !== "rgba(255, 255, 255, 0.075)" &&
+        f.fill !== "rgba(255, 255, 255, 0.20)"
+    ).length;
+  };
+  for (let step = 1; step <= 4; step += 1) {
+    env.stepRaf(2000 + step * 16);
+    refEnv.stepRaf(2000 + step * 16);
+    assert.equal(
+      litOf(canvas),
+      litOf(refShell.querySelector("canvas")),
+      `step ${step} spring trajectory must match fresh settled meter (immediate velocity reset invariant)`
+    );
+  }
+  refMgr.dispose();
+  env.setMedia("(prefers-reduced-motion: reduce)", true);
+  assert.equal(env.pendingRafCount, 0);
+  env.setMedia("(prefers-reduced-motion: reduce)", false);
+
+  // 2) Separate hidden-meter scenario: previously painted 0.8 meter hidden while reduced-motion=true receives 0.2 -> settles without painting -> reveals at 0.2 with zero animation
+  const rmHiddenWrap = env.doc.createElement("div");
+  host.appendChild(rmHiddenWrap);
+  const activeHidden1 = new Set(["m1"]);
+  const rmHiddenShell = manager.mount("m-rm-hidden", { ratio: 0.8, tone: "ok", size: "md" }, activeHidden1);
+  rmHiddenWrap.appendChild(rmHiddenShell);
+  manager.commit(activeHidden1);
+  const rmHiddenCanvas = rmHiddenShell.querySelector("canvas");
+  assert.ok(rmHiddenCanvas._ctx._record.fills.length > 0, "m-rm-hidden must be previously painted before hiding");
+
+  env.setMedia("(prefers-reduced-motion: reduce)", true);
+  rmHiddenWrap.hidden = true;
+  rmHiddenCanvas._ctx._record.fills = [];
+  const activeHidden2 = new Set(["m1"]);
+  manager.mount("m-rm-hidden", { ratio: 0.2, tone: "ok", size: "md" }, activeHidden2);
+  manager.commit(activeHidden2);
+  assert.equal(rmHiddenCanvas._ctx._record.fills.length, 0, "hidden meter must not paint while hidden under reduced-motion");
+
+  env.setMedia("(prefers-reduced-motion: reduce)", false);
+  rmHiddenWrap.hidden = false;
+  manager.commit(activeHidden2);
+  assert.equal(env.pendingRafCount, 0, "previously painted hidden entry updated under reduced-motion must NOT animate on reveal");
+  const hiddenRevealedLitRatio = (() => {
+    const fills = rmHiddenCanvas._ctx._record.fills;
+    const lit = fills.filter((f) => f.fill !== "rgba(15, 23, 42, 0.09)" && f.fill !== "rgba(15, 23, 42, 0.24)").length;
+    return lit / fills.length;
+  })();
+  assert.ok(hiddenRevealedLitRatio < 0.3, `revealed hidden meter must paint settled 0.2 (not stale 0.8), got ${hiddenRevealedLitRatio}`);
+
+  // Canvas-capable environment WITHOUT requestAnimationFrame must immediately settle & paint on both commit() and setHidden(false)
+  const noRafEnv = createOpticalTestEnv({ width: 200, height: 22, dpr: 2 });
+  const noRafWin = { ...noRafEnv.win, requestAnimationFrame: undefined, cancelAnimationFrame: undefined };
+  const noRafMgr = createOpticalMeterManager(noRafEnv.doc, noRafWin);
+  const noRafActive = new Set();
+  const noRafShell = noRafMgr.mount("nr1", { ratio: 0.8, tone: "ok", size: "md" }, noRafActive);
+  noRafEnv.body.appendChild(noRafShell);
+  noRafMgr.commit(noRafActive);
+  const noRafCanvas = noRafShell.querySelector("canvas");
+  const litRatioOf = (c) => {
+    const fills = c._ctx._record.fills;
+    const lit = fills.filter((f) => f.fill !== "rgba(15, 23, 42, 0.09)" && f.fill !== "rgba(15, 23, 42, 0.24)").length;
+    return lit / fills.length;
+  };
+  assert.ok(litRatioOf(noRafCanvas) > 0.7);
+  noRafCanvas._ctx._record.fills = [];
+  noRafMgr.mount("nr1", { ratio: 0.2, tone: "ok", size: "md" }, noRafActive);
+  noRafMgr.commit(noRafActive);
+  assert.ok(litRatioOf(noRafCanvas) < 0.3, "no-rAF commit must settle immediately to 0.2 instead of freezing at 0.8");
+  noRafMgr.setHidden(true);
+  noRafMgr.mount("nr1", { ratio: 0.9, tone: "ok", size: "md" }, noRafActive);
+  noRafMgr.commit(noRafActive);
+  noRafCanvas._ctx._record.fills = [];
+  noRafMgr.setHidden(false);
+  assert.ok(litRatioOf(noRafCanvas) > 0.8, "no-rAF visibility restore must settle immediately to 0.9");
+  noRafMgr.dispose();
+
+  // MutationObserver on data-theme / data-palette repaints immediately without controller render
+  canvas._ctx._record.fills = [];
+  env.documentElement.setAttribute("data-theme", "dark");
+  env.triggerMutation();
+  assert.ok(canvas._ctx._record.fills.some((f) => f.fill === OPTICAL_LED_PALETTES.accent.dark.main || f.fill === OPTICAL_LED_PALETTES.accent.dark.bright));
+
+  canvas._ctx._record.fills = [];
+  env.documentElement.setAttribute("data-palette", "sand");
+  env.triggerMutation();
+  assert.ok(canvas._ctx._record.fills.length > 0, "data-palette mutation must trigger immediate repaint");
+
+  // forced-colors media query change repaints immediately with Highlight/GrayText without controller render
+  canvas._ctx._record.fills = [];
+  env.setMedia("(forced-colors: active)", true);
+  assert.ok(canvas._ctx._record.fills.some((f) => f.fill === "Highlight"));
+  assert.ok(canvas._ctx._record.fills.some((f) => f.fill === "GrayText"));
+  env.setMedia("(forced-colors: active)", false);
+
+  // Hidden ancestry (`hidden="until-found"`) suspends painting until revealed
+  const hiddenPanel = env.doc.createElement("div");
+  hiddenPanel.hidden = "until-found";
+  host.appendChild(hiddenPanel);
+  const active5 = new Set(["m1"]);
+  const hiddenShell = manager.mount("m-hidden", { ratio: null, tone: "info", size: "sm", ariaLabel: "隐藏计量器" }, active5);
+  hiddenPanel.appendChild(hiddenShell);
+  manager.commit(active5);
+  const hiddenCanvas = hiddenShell.querySelector("canvas");
+  assert.equal(hiddenCanvas._ctx._record.fills.length, 0, "hidden-tab meter must suspend Canvas painting");
+  assert.equal(hiddenShell.querySelector("progress").getAttribute("value"), null, "null ratio must remove progress value");
+  hiddenPanel.hidden = false;
+  manager.commit(active5);
+  assert.ok(hiddenCanvas._ctx._record.fills.length > 0, "revealed meter must paint cleanly");
+
+  // setHidden(true) cancels active rAF; empty commit prunes entries & unobserves
+  const active6 = new Set(["m1", "m-hidden"]);
+  manager.mount("m1", { ratio: 0.9, tone: "accent", size: "md", ariaLabel: "主进度" }, active6);
+  manager.commit(active6);
+  assert.equal(env.pendingRafCount, 1);
+  manager.setHidden(true);
+  assert.equal(env.pendingRafCount, 0);
+  manager.setHidden(false);
+  assert.equal(env.pendingRafCount, 1);
+
+  manager.commit(new Set());
+  assert.equal(env.resizeObservers[0].targets.size, 0, "empty commit must unobserve and prune all entries");
+
+  // dispose() cancels rAF, disconnects observers, removes matchMedia listeners
+  const active7 = new Set();
+  const s7 = manager.mount("m-disp", { ratio: 0.5, tone: "ok" }, active7);
+  host.appendChild(s7);
+  manager.commit(active7);
+  manager.mount("m-disp", { ratio: 0.9, tone: "ok" }, active7);
+  manager.commit(active7);
+  assert.equal(env.pendingRafCount, 1);
+  manager.dispose();
+  assert.equal(env.pendingRafCount, 0);
+  assert.equal(env.resizeObservers[0].disconnected, true);
+  assert.equal(env.mutationObservers[0].disconnected, true);
+  assert.equal(env.mediaListenerCount("(prefers-reduced-motion: reduce)"), 0);
+  assert.equal(env.mediaListenerCount("(forced-colors: active)"), 0);
+});
+
+test("v3.3 buildPxIcon & PX_ICONS complete coverage across Sidecar, Settings toolbar, picker st.syncing (success & error), dialogs, providers, and usage", async () => {
+  const expectedIcons = [
+    "refresh",
+    "theme",
+    "update",
+    "reset",
+    "openExternal",
+    "copy",
+    "check",
+    "alert",
+    "chip",
+    "server",
+    "sliders",
+    "plus",
+    "close",
+    "chevronDown",
+    "chevronRight",
+    "trash",
+    "edit",
+    "bolt"
+  ];
+  const env = createOpticalTestEnv();
+  const { doc, win } = env;
+  for (const name of expectedIcons) {
+    assert.ok(Array.isArray(PX_ICONS[name]) && PX_ICONS[name].length === 5, `PX_ICONS.${name} must be a 5-row bitmap`);
+    const icon = buildPxIcon(doc, name, { size: 12, className: "custom-px" });
+    assert.equal(icon.namespaceURI, "http://www.w3.org/2000/svg");
+    assert.equal(icon.getAttribute("aria-hidden"), "true");
+    assert.equal(icon.getAttribute("focusable"), "false");
+    assert.equal(icon.className, "hw-px-icon custom-px");
+    const expectedDots = PX_ICONS[name].join("").split("").filter((ch) => ch === "1").length;
+    const rects = icon.querySelectorAll("rect");
+    assert.equal(rects.length, expectedDots, `${name} rect count must match bitmap`);
+    assert.ok(rects.every((r) => r.getAttribute("rx") === "0.35"));
+  }
+  assert.throws(() => buildPxIcon(doc, "doesNotExist"), RangeError);
+  assert.throws(() => buildPxIcon(doc, "toString"), RangeError);
+
+  // icons.js must drop smooth-stroke action branches (both case and if forms) while keeping brand artwork
+  const iconsSrc = fs.readFileSync(path.join(rootDir, "mcp", "ui", "settings", "icons.js"), "utf8");
+  assert.equal(/(?:case\s+|===\s*)"(?:check|refresh|chevron)"/.test(iconsSrc), false, "icons.js must remove obsolete smooth-stroke action branches");
+  assert.match(iconsSrc, /GEMINI_PATH/);
+  assert.match(iconsSrc, /CLAUDE_PATH/);
+
+  const prevDoc = globalThis.document;
+  globalThis.document = doc;
+  try {
+    // 1. Sidecar: .shell.hw-pane > .hw-pane-inner, refresh pixel icon (no ↻), file-chip openExternal pixel icon (no ↗)
+    const convId = "11111111-1111-4111-8111-111111111111";
+    const snap = makeSnapshot({ convId, etag: "px-1", agentStatus: "running" });
+    snap.agents[0].touchedFiles = [{ uri: "file:///C:/repo/mcp/ui/app.js", label: "app.js", path: "C:/repo/mcp/ui/app.js" }];
+    const sideRoot = doc.createElement("div");
+    env.body.appendChild(sideRoot);
+    let sideRender = () => {};
+    const sideCtrl = createPanelController({
+      transport: makeTransport({ getConversationId: () => convId, fetchSnapshot: async () => snap }),
+      onRender: () => sideRender(),
+      setTimer: () => 1,
+      clearTimer: () => {}
+    });
+    sideRender = createPanelRenderer({ rootEl: sideRoot, controller: sideCtrl, doc, win });
+    sideCtrl.syncConversation();
+    await sideCtrl.refreshSnapshot({ force: true });
+
+    const sideShell = sideRoot.querySelector(".hw-pane");
+    assert.ok(sideShell && /\bshell\b/.test(sideShell.className), "Sidecar root must use .shell.hw-pane");
+    assert.ok(sideShell.children.some((c) => c.className.includes("hw-pane-inner")));
+    assert.ok(sideShell.children.some((c) => c.className.includes("omt-dot-canvas")));
+    const refreshBtn = sideRoot.querySelector(".refresh-icon-btn");
+    assert.match(refreshBtn.className, /\bhw-key\b/);
+    assert.match(refreshBtn.className, /\bsq\b/);
+    assert.equal(refreshBtn.textContent.includes("↻"), false);
+    assert.equal(refreshBtn.querySelector(".hw-px-icon")?.tagName, "SVG");
+    const fileChip = sideRoot.querySelector(".file-chip");
+    assert.ok(fileChip, "agent card must render .file-chip");
+    assert.equal(fileChip.textContent.includes("↗"), false);
+    assert.equal(fileChip.querySelector(".hw-px-icon")?.tagName, "SVG");
+    assert.match(fileChip.getAttribute("title"), /C:\/repo\/mcp\/ui\/app\.js/);
+    assert.match(fileChip.getAttribute("aria-label"), /C:\/repo\/mcp\/ui\/app\.js/);
+    sideRender.dispose();
+    sideCtrl.dispose();
+
+    // 2. Settings: toolbar 4 pixel icons, picker st.syncing (success & error), dialogs, providers, usage
+    const setRoot = doc.createElement("div");
+    env.body.appendChild(setRoot);
+    const payload = makeRichSettingsPayload();
+    const createDeferred = () => {
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    const pendingLoads = [];
+    const mockApp = {
+      async callServerTool(req) {
+        if (req.name === "workflow_app_get_settings") {
+          const d = createDeferred();
+          pendingLoads.push(d);
+          return d.promise;
+        }
+        return { structuredContent: {} };
+      }
+    };
+    let setRender = () => {};
+    const ctrl = createSettingsController({ app: mockApp, onRender: () => setRender(), setTimer: () => 1, clearTimer: () => {} });
+    setRender = createSettingsRenderer({ rootEl: setRoot, controller: ctrl, doc });
+
+    const loadP = ctrl.loadSettings();
+    pendingLoads.shift().resolve({ structuredContent: structuredClone(payload) });
+    await loadP;
+
+    const setShell = setRoot.querySelector(".hw-pane");
+    assert.ok(setShell && /\bomt-shell\b/.test(setShell.className));
+    assert.ok(setShell.children.some((c) => c.className.includes("hw-pane-inner")));
+
+    for (const key of ["btn:appearance", "btn:update", "btn:sync", "btn:reset"]) {
+      const btn = setRoot.querySelector(`[data-focus-key="${key}"]`);
+      assert.ok(btn, `Missing toolbar button ${key}`);
+      assert.match(btn.className, /\bhw-key\b/);
+      assert.match(btn.className, /\bsq\b/);
+      assert.equal(btn.querySelector(".hw-px-icon")?.tagName, "SVG");
+    }
+
+    // Picker chevron, selection check, and refresh button
+    const planPicker = setRoot.querySelector("#cc-picker-plan");
+    assert.equal(setRoot.querySelector(".picker-chevron").querySelector(".hw-px-icon")?.tagName, "SVG");
+    assert.equal(planPicker.querySelector(".picker-option-check").querySelector(".hw-px-icon")?.tagName, "SVG");
+    const pickerRefresh = planPicker.querySelector(".picker-refresh-btn");
+    assert.match(pickerRefresh.className, /\bhw-key\b/);
+    assert.equal(pickerRefresh.querySelector(".hw-px-icon")?.tagName, "SVG");
+
+    // Picker refresh bound to st.syncing across SUCCESS without disabling unrelated picker controls
+    const okRefreshP = ctrl.loadSettings();
+    assert.equal(ctrl.state.syncing, true);
+    assert.match(setRoot.querySelector('[data-focus-key="btn:sync"]').className, /\bis-spinning\b/);
+    const okPickerBtn = setRoot.querySelector("#cc-picker-plan").querySelector(".picker-refresh-btn");
+    assert.match(okPickerBtn.className, /\bis-spinning\b/);
+    assert.equal(okPickerBtn.disabled, true);
+    assert.equal(okPickerBtn.getAttribute("aria-label"), "正在刷新模型列表");
+    assert.equal(setRoot.querySelector("#cc-picker-plan").querySelector(".picker-option").disabled, false, "unrelated picker option must remain enabled during st.syncing");
+    pendingLoads.shift().resolve({ structuredContent: structuredClone(payload) });
+    await okRefreshP;
+    assert.equal(ctrl.state.syncing, false);
+    assert.equal(/\bis-spinning\b/.test(setRoot.querySelector("#cc-picker-plan").querySelector(".picker-refresh-btn").className), false);
+    assert.equal(setRoot.querySelector("#cc-picker-plan").querySelector(".picker-refresh-btn").disabled, false);
+
+    // Picker refresh bound to st.syncing across ERROR completion
+    const errRefreshP = ctrl.loadSettings();
+    assert.equal(ctrl.state.syncing, true);
+    assert.match(setRoot.querySelector("#cc-picker-plan").querySelector(".picker-refresh-btn").className, /\bis-spinning\b/);
+    pendingLoads.shift().reject(new Error("refresh boom"));
+    await errRefreshP;
+    assert.equal(ctrl.state.syncing, false);
+    assert.equal(/\bis-spinning\b/.test(setRoot.querySelector("#cc-picker-plan").querySelector(".picker-refresh-btn").className), false);
+    assert.equal(setRoot.querySelector("#cc-picker-plan").querySelector(".picker-refresh-btn").disabled, false);
+    assert.equal(setRoot.querySelector("#cc-picker-plan").querySelector(".picker-refresh-btn").getAttribute("aria-label"), "刷新模型列表");
+
+    // Providers runtime refresh & Usage refresh pixel icons + is-spinning
+    ctrl.setActiveTab("providers");
+    const provBtn = setRoot.querySelector('[data-focus-key="runtime:refresh"]');
+    assert.equal(provBtn.querySelector(".hw-px-icon")?.tagName, "SVG");
+    assert.equal(provBtn.textContent.includes("↻"), false);
+    ctrl.state.usageLoading = true;
+    setRender();
+    assert.match(setRoot.querySelector('[data-focus-key="runtime:refresh"]').className, /\bis-spinning\b/);
+    ctrl.setActiveTab("usage");
+    const usageRefreshBtn = setRoot.querySelector('[data-focus-key="usage:refresh"]');
+    assert.equal(usageRefreshBtn.querySelector(".hw-px-icon")?.tagName, "SVG");
+    assert.match(usageRefreshBtn.className, /\bis-spinning\b/);
+    ctrl.state.usageLoading = false;
+
+    // Dialogs: model-row removal preserves dynamic alias-first aria-label; dialog close has explicit 关闭 label & closes dialog
+    ctrl.setActiveTab("providers");
+    setRoot.querySelector('[data-focus-key="preset:deepseek"]').onclick();
+    const dlg = doc.body.querySelector("dialog");
+    const closeBtn = dlg.querySelector(".dialog-head").querySelector("button");
+    assert.match(closeBtn.className, /\bhw-key\b/);
+    assert.match(closeBtn.className, /\bsq\b/);
+    assert.equal(closeBtn.getAttribute("aria-label"), "关闭");
+    assert.equal(closeBtn.getAttribute("title"), "关闭");
+    assert.equal(closeBtn.querySelector(".hw-px-icon")?.tagName, "SVG");
+    const row1 = dlg.querySelector(".model-row");
+    const removeBtn = row1.querySelector(".model-row-actions").querySelector("button");
+    assert.match(removeBtn.className, /\bdanger\b/);
+    assert.equal(removeBtn.querySelector(".hw-px-icon")?.tagName, "SVG");
+    assert.equal(removeBtn.textContent.includes("×"), false);
+    row1._fields.aliasField.value = "my-alias";
+    row1._fields.aliasField.oninput();
+    assert.equal(removeBtn.getAttribute("aria-label"), "移除模型 my-alias");
+    row1._fields.aliasField.value = "";
+    row1._fields.idField.value = "deepseek-v4-test";
+    row1._fields.idField.oninput();
+    assert.equal(removeBtn.getAttribute("aria-label"), "移除模型 deepseek-v4-test");
+    const addBtn = dlg.querySelectorAll("button").find((b) => b.textContent === "添加模型");
+    assert.equal(addBtn.querySelector(".hw-px-icon")?.tagName, "SVG");
+    addBtn.onclick();
+    assert.equal(dlg.querySelectorAll(".model-row").length, 2);
+    // Model removal removes only the row; dialog close closes the dialog
+    removeBtn.onclick();
+    assert.equal(dlg.querySelectorAll(".model-row").length, 1);
+    assert.equal(dlg.open, true);
+    closeBtn.onclick();
+    assert.equal(dlg.open, false);
+
+    setRender.dispose();
+    ctrl.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("v3.3 buildCornerReticles, formatDisplayVersion, and bundled panel/settings HTML expose .hw-pane, .sr-only, inverted tabs, and V3.3", () => {
+  const doc = createMockDocument();
+  const frame = buildCornerReticles(doc, { tone: "warn", className: "custom-reticle" });
+  assert.equal(frame.tagName, "DIV");
+  assert.equal(frame.className, "hw-reticle-frame hw-reticle-warn custom-reticle");
+  assert.equal(frame.getAttribute("aria-hidden"), "true");
+  assert.deepEqual(
+    frame.querySelectorAll("span").map((s) => s.className),
+    [
+      "hw-reticle-arm is-tl",
+      "hw-reticle-arm is-tr",
+      "hw-reticle-arm is-bl",
+      "hw-reticle-arm is-br"
+    ]
+  );
+  assert.equal(buildCornerReticles(doc, { tone: "invalid" }).className, "hw-reticle-frame hw-reticle-accent");
+
+  assert.equal(formatDisplayVersion("3.3.0"), "3.3");
+  assert.equal(formatDisplayVersion("3.3.2"), "3.3.2");
+
+  for (const rel of [
+    path.join("sidecars", "workflow_panel", "dist", "panel.html"),
+    path.join("mcp", "dist", "settings.html")
+  ]) {
+    const html = fs.readFileSync(path.join(rootDir, rel), "utf8");
+    assert.match(html, /<div id="app"><div class="shell hw-pane"><div class="hw-pane-inner"><div class="empty-hint">/, `${rel} must ship .hw-pane loading skeleton`);
+    assert.match(html, /--hw-body-pad:\s*8px/, `${rel} must define --hw-body-pad: 8px`);
+    assert.match(html, /--hw-body-pad:\s*4px/, `${rel} must tighten --hw-body-pad at narrow width`);
+    assert.match(html, /\.hw-pane\b/, `${rel} must bundle .hw-pane`);
+    assert.match(html, /\.hw-pane::?after\b/, `${rel} must bundle .hw-pane::after reticles`);
+    assert.match(html, /\.hw-pane-inner\b/, `${rel} must bundle .hw-pane-inner`);
+    assert.match(html, /\.hw-key\b/, `${rel} must bundle .hw-key`);
+    assert.match(html, /hw-px-spin/, `${rel} must bundle hw-px-spin`);
+    assert.match(html, /steps\(8,\s*end\)/, `${rel} must bundle 8-step spin timing`);
+    assert.match(html, /\.led-fader-shell\b/, `${rel} must bundle .led-fader-shell`);
+    assert.match(html, /--hw-primary-bg/, `${rel} must bundle inverted active tab token --hw-primary-bg`);
+    assert.match(html, /--hw-primary-fg/, `${rel} must bundle inverted active tab token --hw-primary-fg`);
+    assert.equal(/\bomt-spin\b/.test(html), false, `${rel} must not contain old omt-spin`);
+    assert.equal(/\bbuildDotMatrixMeter\b/.test(html), false, `${rel} must not contain obsolete buildDotMatrixMeter`);
+    assert.match(html, /\.sr-only\b/, `${rel} must bundle .sr-only from hardware.css`);
+    assert.match(html, /\.hw-meter-bezel\b/, `${rel} must bundle .hw-meter-bezel`);
+    assert.match(html, /\.hw-reticle-arm\b/, `${rel} must bundle .hw-reticle-arm`);
+    assert.ok(html.includes("3.3.0"), `${rel} must retain 3.3.0 SemVer`);
+    assert.match(html, /omt-dotmatrix-version/, `${rel} must mount .omt-dotmatrix-version badge`);
+    assert.match(html, /V\$\{[^}]+\}/, `${rel} must wire compact display version hero badge`);
+    assert.match(html, /\\u7248\\u672C\s*\$\{[^}]+\}|版本\s*\$\{[^}]+\}/, `${rel} must label version hero badge`);
+  }
+});
+
+test("v3.3 Sidecar hero banner (TDZ-free), authoritative KPI strip, 6 navigation scenarios, and scroll fallback", async () => {
+  const prevDoc = globalThis.document;
+  const doc = createMockDocument();
+  globalThis.document = doc;
+  try {
+    const convId = "11111111-1111-4111-8111-111111111111";
+
+    const mountSidecar = (initialSnap) => {
+      const rootEl = doc.createElement("div");
+      let renderFn = () => {};
+      const ctrl = createPanelController({
+        transport: makeTransport({
+          getConversationId: () => convId,
+          fetchSnapshot: async () => initialSnap
+        }),
+        onRender: () => renderFn(),
+        setTimer: () => 1,
+        clearTimer: () => {}
+      });
+      renderFn = createPanelRenderer({ rootEl, controller: ctrl, doc });
+      return { rootEl, ctrl, renderFn };
+    };
+
+    const makePopulatedSnap = ({
+      stepNumber = 4,
+      isRunning = true,
+      readOnlyArchive = false,
+      reviews = [
+        { key: "plan-1", mode: "plan", round: 1, verdict: "PASS", meta: {}, findings: [], cleanBody: "ok", totalBytes: 100 },
+        { key: "code-1", mode: "code", round: 1, verdict: "REVISE", meta: {}, findings: [], cleanBody: "fix", totalBytes: 120 }
+      ],
+      planTargetTab = "reviews",
+      codeTargetTab = "reviews",
+      swarm = {
+        runId: "swarm-run-1",
+        isCurrentRun: true,
+        isStarting: false,
+        memberConvIds: [],
+        startupMilestones: [],
+        totalWorkers: 2,
+        completedWorkers: 1,
+        runningWorkers: 1,
+        errorWorkers: 0,
+        boardTail: [],
+        milestones: []
+      },
+      swarmSummary = { totalWorkers: 2, completedWorkers: 1, runningWorkers: 1, errorWorkers: 0, touchedFileCount: 3, targetTab: "agents" }
+    } = {}) => {
+      const snap = makeSnapshot({ convId, stepNumber, agentStatus: isRunning ? "running" : "done" });
+      snap.readOnlyArchive = readOnlyArchive;
+      snap.workflow.isRunning = isRunning;
+      snap.workflow.planRound = 4;
+      snap.workflow.planMax = 5;
+      snap.workflow.codeRound = 2;
+      snap.workflow.codeMax = 3;
+      snap.reviews = reviews;
+      snap.swarm = swarm;
+      snap.digest.planSummary = {
+        badge: "R1/5",
+        latestVerdict: "PASS",
+        verdictTrail: ["R1 PASS"],
+        targetTab: planTargetTab
+      };
+      snap.digest.codeSummary = {
+        badge: "R1/3",
+        latestVerdict: "REVISE",
+        verdictTrail: ["R1 REVISE"],
+        targetTab: codeTargetTab
+      };
+      snap.digest.swarmSummary = swarmSummary;
+      return snap;
+    };
+
+    const loadSnap = async (mount) => {
+      mount.ctrl.syncConversation();
+      assert.equal(await mount.ctrl.refreshSnapshot({ force: true }), true);
+    };
+
+    // 1. Hero banners across loading, idle, active, completed (DONE -> ok tone), and archived: zero TDZ errors
+    const loadingMount = mountSidecar({ conversationId: convId, hasWorkflow: false, reason: "no_workflow" });
+    loadingMount.ctrl.state.loading = true;
+    loadingMount.renderFn();
+    assert.ok(loadingMount.rootEl.querySelector(".omt-dotmatrix-version")?.getAttribute("aria-label") === "版本 3.3");
+    loadingMount.ctrl.dispose();
+
+    const idleMount = mountSidecar({ conversationId: convId, hasWorkflow: false, reason: "no_workflow" });
+    await loadSnap(idleMount);
+    assert.equal(idleMount.rootEl.querySelector(".omt-dotmatrix-version")?.getAttribute("aria-label"), "版本 3.3");
+    idleMount.ctrl.dispose();
+
+    const activeMount = mountSidecar(makePopulatedSnap({ stepNumber: 4, isRunning: true }));
+    await loadSnap(activeMount);
+    assert.equal(activeMount.rootEl.querySelector(".stage-dotmatrix")?.getAttribute("aria-label"), "工作流阶段 STEP 4/6");
+    assert.equal(activeMount.rootEl.querySelector(".omt-dotmatrix-version")?.getAttribute("aria-label"), "版本 3.3");
+    assert.equal(
+      activeMount.rootEl.querySelector(".omt-dotmatrix-version").querySelectorAll("rect")[0]?.getAttribute("fill"),
+      "var(--c-accent, var(--omt-led-on))"
+    );
+    activeMount.ctrl.dispose();
+
+    const doneMount = mountSidecar(makePopulatedSnap({ stepNumber: 6, isRunning: false }));
+    await loadSnap(doneMount);
+    assert.equal(doneMount.rootEl.querySelector(".stage-dotmatrix")?.getAttribute("aria-label"), "工作流阶段 DONE");
+    assert.equal(doneMount.rootEl.querySelector(".omt-dotmatrix-version")?.getAttribute("aria-label"), "版本 3.3");
+    assert.equal(
+      doneMount.rootEl.querySelector(".omt-dotmatrix-version").querySelectorAll("rect")[0]?.getAttribute("fill"),
+      "var(--c-ok, #34d399)",
+      "DONE hero V3.3 badge must use ok tone"
+    );
+    doneMount.ctrl.dispose();
+
+    const archivedMount = mountSidecar(makePopulatedSnap({ stepNumber: 6, isRunning: false, readOnlyArchive: true }));
+    await loadSnap(archivedMount);
+    assert.equal(archivedMount.rootEl.querySelector(".stage-dotmatrix")?.getAttribute("aria-label"), "工作流阶段 ARCHIVE");
+    assert.equal(archivedMount.rootEl.querySelector(".omt-dotmatrix-version")?.getAttribute("aria-label"), "版本 3.3");
+    archivedMount.ctrl.dispose();
+
+    // 2. Authoritative KPI numeric parity (must read workflow.planRound/planMax & codeRound/codeMax, NOT badge/reviews)
+    const popMount = mountSidecar(makePopulatedSnap());
+    await loadSnap(popMount);
+    const tiles = popMount.rootEl.querySelectorAll(".digest-tile");
+    assert.equal(tiles.length, 3);
+    assert.equal(tiles[0].querySelector(".digest-tile-kpi").textContent, "4/5");
+    assert.equal(tiles[0].querySelector(".digest-tile-tag").textContent, "通过");
+    assert.equal(tiles[1].querySelector(".digest-tile-kpi").textContent, "1/2");
+    assert.equal(tiles[1].querySelector(".digest-tile-tag").textContent, "运行");
+    assert.equal(tiles[2].querySelector(".digest-tile-kpi").textContent, "2/3");
+    assert.equal(tiles[2].querySelector(".digest-tile-tag").textContent, "待修");
+
+    // 3. Navigation matrix scenario 1: populated
+    tiles[0].onclick();
+    assert.equal(popMount.ctrl.state.activeTab, "reviews");
+    assert.equal(popMount.ctrl.state.pendingScrollTargetId, null, "scroll target must be consumed on render");
+    assert.deepEqual(
+      popMount.rootEl.querySelector('[data-section-id="reviews-plan"]').scrollCalls,
+      [{ block: "start" }]
+    );
+
+    // Navigation matrix scenario 6: same-tab click (already on reviews, click code tile)
+    assert.equal(popMount.ctrl.state.activeTab, "reviews");
+    popMount.rootEl.querySelectorAll(".digest-tile")[2].onclick();
+    assert.equal(popMount.ctrl.state.activeTab, "reviews");
+    assert.deepEqual(
+      popMount.rootEl.querySelector('[data-section-id="reviews-code"]').scrollCalls,
+      [{ block: "start" }]
+    );
+
+    popMount.rootEl.querySelectorAll(".digest-tile")[1].onclick();
+    assert.equal(popMount.ctrl.state.activeTab, "agents");
+    assert.deepEqual(
+      popMount.rootEl.querySelector('[data-section-id="swarm-section"]').scrollCalls,
+      [{ block: "start" }]
+    );
+
+    // Safe fallback view-position restoration when target section is missing (staying on reviews tab)
+    popMount.rootEl.querySelectorAll(".digest-tile")[0].onclick();
+    assert.equal(popMount.ctrl.state.activeTab, "reviews");
+    const reviewScrollBox = popMount.rootEl.querySelector('[data-scroll-key="review:plan-1"]');
+    assert.ok(reviewScrollBox, "review scroll box must be mounted before fallback check");
+    reviewScrollBox.scrollTop = 140;
+    reviewScrollBox.scrollLeft = 12;
+    const tabReviewsBtn = popMount.rootEl.querySelector('[data-focus-key="tab:reviews"]');
+    tabReviewsBtn.focus();
+    popMount.ctrl.jumpToTab("reviews", "nonexistent-section");
+    assert.equal(popMount.ctrl.state.pendingScrollTargetId, null);
+    assert.equal(popMount.rootEl.querySelector('[data-scroll-key="review:plan-1"]').scrollTop, 140);
+    assert.equal(popMount.rootEl.querySelector('[data-scroll-key="review:plan-1"]').scrollLeft, 12);
+    assert.equal(doc.activeElement, popMount.rootEl.querySelector('[data-focus-key="tab:reviews"]'));
+    popMount.ctrl.dispose();
+
+    // Navigation matrix scenario 2: empty reviews
+    const emptyRevMount = mountSidecar(makePopulatedSnap({ reviews: [] }));
+    await loadSnap(emptyRevMount);
+    let capturedJump = null;
+    const origJump = emptyRevMount.ctrl.jumpToTab;
+    emptyRevMount.ctrl.jumpToTab = (tab, sec) => {
+      capturedJump = { tab, sec };
+      return origJump(tab, sec);
+    };
+    emptyRevMount.rootEl.querySelectorAll(".digest-tile")[0].onclick();
+    assert.deepEqual(capturedJump, { tab: "reviews", sec: null });
+    emptyRevMount.rootEl.querySelectorAll(".digest-tile")[2].onclick();
+    assert.deepEqual(capturedJump, { tab: "reviews", sec: null });
+    emptyRevMount.ctrl.dispose();
+
+    // Navigation matrix scenario 3: plan-only (targetTab: "plan")
+    const planOnlyMount = mountSidecar(makePopulatedSnap({ planTargetTab: "plan" }));
+    await loadSnap(planOnlyMount);
+    let planJump = null;
+    const origPlanJump = planOnlyMount.ctrl.jumpToTab;
+    planOnlyMount.ctrl.jumpToTab = (tab, sec) => {
+      planJump = { tab, sec };
+      return origPlanJump(tab, sec);
+    };
+    planOnlyMount.rootEl.querySelectorAll(".digest-tile")[0].onclick();
+    assert.deepEqual(planJump, { tab: "plan", sec: null });
+    planOnlyMount.ctrl.dispose();
+
+    // Navigation matrix scenario 4: pre-swarm (swarm: null)
+    const preSwarmMount = mountSidecar(makePopulatedSnap({ swarm: null }));
+    await loadSnap(preSwarmMount);
+    let preJump = null;
+    const origPreJump = preSwarmMount.ctrl.jumpToTab;
+    preSwarmMount.ctrl.jumpToTab = (tab, sec) => {
+      preJump = { tab, sec };
+      return origPreJump(tab, sec);
+    };
+    preSwarmMount.rootEl.querySelectorAll(".digest-tile")[1].onclick();
+    assert.deepEqual(preJump, { tab: "agents", sec: null });
+    preSwarmMount.ctrl.dispose();
+
+    // Navigation matrix scenario 5: archived (readOnlyArchive: true, swarm.isCurrentRun: false)
+    const archNavMount = mountSidecar(
+      makePopulatedSnap({
+        readOnlyArchive: true,
+        swarm: {
+          runId: "swarm-run-old",
+          isCurrentRun: false,
+          isStarting: false,
+          memberConvIds: [],
+          startupMilestones: [],
+          totalWorkers: 1,
+          completedWorkers: 1,
+          runningWorkers: 0,
+          errorWorkers: 0,
+          boardTail: [],
+          milestones: []
+        }
+      })
+    );
+    await loadSnap(archNavMount);
+    let archJump = null;
+    const origArchJump = archNavMount.ctrl.jumpToTab;
+    archNavMount.ctrl.jumpToTab = (tab, sec) => {
+      archJump = { tab, sec };
+      return origArchJump(tab, sec);
+    };
+    archNavMount.rootEl.querySelectorAll(".digest-tile")[1].onclick();
+    assert.deepEqual(archJump, { tab: "agents", sec: null });
+    archNavMount.rootEl.querySelectorAll(".digest-tile")[0].onclick();
+    assert.deepEqual(archJump, { tab: "reviews", sec: "reviews-plan" });
+    archNavMount.ctrl.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("v3.3 Settings segmented policy radiogroup retains immutable focus keys across rerender, save, rapid clicks, keyboard nav, Space, failed save, and focusStageCard", async () => {
+  const prevDoc = globalThis.document;
+  const doc = createMockDocument();
+  globalThis.document = doc;
+  try {
+    const rootEl = doc.createElement("div");
+    const payload = makeRichSettingsPayload();
+    payload.settings.reviewPolicies = { plan: "converge_5", code: "converge_3" };
+
+    const createDeferred = () => {
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    const flushMicrotasks = async (turns = 6) => {
+      for (let i = 0; i < turns; i += 1) {
+        await Promise.resolve();
+      }
+    };
+
+    const pendingSaves = [];
+    const mockApp = {
+      async callServerTool(req) {
+        if (req.name === "workflow_app_get_settings") return { structuredContent: payload };
+        if (req.name === "workflow_app_save_settings") {
+          const d = createDeferred();
+          pendingSaves.push({ args: req.arguments, deferred: d });
+          return d.promise;
+        }
+        return { structuredContent: {} };
+      }
+    };
+
+    let renderFn = () => {};
+    const ctrl = createSettingsController({ app: mockApp, onRender: () => renderFn(), setTimer: () => 1, clearTimer: () => {} });
+    renderFn = createSettingsRenderer({ rootEl, controller: ctrl, doc });
+    await ctrl.loadSettings();
+
+    const radioKey = (mode, val) => `policy:${mode}:${val}`;
+    const getRadio = (mode, val) => rootEl.querySelector(`[data-focus-key="${radioKey(mode, val)}"]`);
+    const activeKey = () => doc.activeElement?.getAttribute?.("data-focus-key") || null;
+
+    // 1. Click radio -> immediate rerender & save completion keep immutable focus key
+    const r3 = getRadio("plan", "converge_3");
+    r3.focus();
+    r3.onclick();
+    assert.equal(activeKey(), radioKey("plan", "converge_3"), "immediate rerender must keep focus on policy:plan:converge_3");
+    assert.equal(getRadio("plan", "converge_3").getAttribute("aria-checked"), "true");
+    payload.settings.reviewPolicies.plan = "converge_3";
+    pendingSaves.shift().deferred.resolve({ structuredContent: structuredClone(payload) });
+    await flushMicrotasks();
+    assert.equal(activeKey(), radioKey("plan", "converge_3"), "save completion must keep focus on policy:plan:converge_3");
+
+    // 2. Rapid consecutive clicks keep focus on latest clicked immutable key
+    const rPass = getRadio("plan", "pass_early");
+    rPass.focus();
+    rPass.onclick();
+    const rQuick = getRadio("plan", "quick_1");
+    rQuick.focus();
+    rQuick.onclick();
+    assert.equal(activeKey(), radioKey("plan", "quick_1"));
+    payload.settings.reviewPolicies.plan = "quick_1";
+    while (pendingSaves.length > 0) {
+      pendingSaves.shift().deferred.resolve({ structuredContent: structuredClone(payload) });
+      await flushMicrotasks();
+    }
+    assert.equal(activeKey(), radioKey("plan", "quick_1"), "rapid save drain must keep focus on policy:plan:quick_1");
+
+    // 3. ArrowRight / ArrowLeft / Home / End keyboard nav
+    getRadio("plan", "quick_1").onkeydown({ key: "ArrowRight", preventDefault() {} });
+    assert.equal(activeKey(), radioKey("plan", "converge_5"), "ArrowRight must wrap quick_1 -> converge_5");
+    getRadio("plan", "converge_5").onkeydown({ key: "ArrowLeft", preventDefault() {} });
+    assert.equal(activeKey(), radioKey("plan", "quick_1"), "ArrowLeft must wrap converge_5 -> quick_1");
+    getRadio("plan", "quick_1").onkeydown({ key: "Home", preventDefault() {} });
+    assert.equal(activeKey(), radioKey("plan", "converge_5"), "Home must focus first option");
+    getRadio("plan", "converge_5").onkeydown({ key: "End", preventDefault() {} });
+    assert.equal(activeKey(), radioKey("plan", "quick_1"), "End must focus last option");
+
+    payload.settings.reviewPolicies.plan = "quick_1";
+    while (pendingSaves.length > 0) {
+      pendingSaves.shift().deferred.resolve({ structuredContent: structuredClone(payload) });
+      await flushMicrotasks();
+    }
+
+    // 4. Space activation on an unselected radio focuses & triggers save
+    const targetSpace = getRadio("plan", "pass_early");
+    targetSpace.focus();
+    targetSpace.onkeydown({ key: " ", preventDefault() {} });
+    assert.equal(activeKey(), radioKey("plan", "pass_early"));
+    assert.equal(ctrl.state.draftSettings.reviewPolicies.plan, "pass_early");
+
+    // 5. Failed save preserves immutable focus key and exposes error
+    pendingSaves.shift().deferred.reject(new Error("disk full"));
+    await flushMicrotasks();
+    assert.equal(activeKey(), radioKey("plan", "pass_early"), "failed save must keep focus on immutable policy key");
+    assert.match(String(ctrl.state.saveError || ""), /disk full/);
+
+    // 6. focusStageCard focuses the checked radio for plan and code
+    rootEl.querySelector('[data-topo-stage="plan"]').onclick();
+    assert.equal(doc.activeElement, rootEl.querySelector("#cc-policy-plan").querySelector('[aria-checked="true"]'));
+    rootEl.querySelector('[data-topo-stage="code"]').onclick();
+    assert.equal(doc.activeElement, rootEl.querySelector("#cc-policy-code").querySelector('[aria-checked="true"]'));
+
+    ctrl.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("v3.3 resolveQuotaMeterTone 8 boundaries, Canvas 2D quota/storage meters, node identity, reorder semantics, hidden-tab beforematch, and dispose", async () => {
+  const prevDoc = globalThis.document;
+  const env = createOpticalTestEnv({ width: 180, height: 22, dpr: 2 });
+  const { doc } = env;
+  globalThis.document = doc;
+  try {
+    const cases = [
+      [0, "danger", "告急", "≤15%"],
+      [15, "danger", "告急", "≤15%"],
+      [16, "warn", "偏低", "16–35%"],
+      [35, "warn", "偏低", "16–35%"],
+      [36, "info", "中等", "36–60%"],
+      [60, "info", "中等", "36–60%"],
+      [61, "ok", "充裕", ">60%"],
+      [100, "ok", "充裕", ">60%"]
+    ];
+    for (const [pct, tone, label, range] of cases) {
+      assert.deepEqual(
+        resolveQuotaMeterTone(pct),
+        { tone, label, range },
+        `resolveQuotaMeterTone(${pct}) mismatch`
+      );
+    }
+
+    const rootEl = doc.createElement("div");
+    env.body.appendChild(rootEl);
+    const payload = makeRichSettingsPayload();
+    const usageSnap = makeUsageSnapshot("chatgpt");
+    usageSnap.rateLimits.windows = [
+      { slot: "w1", windowMins: 300, label: "w-ok", remainingPercent: 80, usedPercent: 20, resetsAt: "2026-12-25T10:00:00.000Z" },
+      { slot: "w2", windowMins: 1440, label: "w-info", remainingPercent: 50, usedPercent: 50, resetsAt: "2026-12-25T10:00:00.000Z" },
+      { slot: "w3", windowMins: 10080, label: "w-warn", remainingPercent: 25, usedPercent: 75, resetsAt: "2026-12-25T10:00:00.000Z" },
+      { slot: "w4", windowMins: 43200, label: "w-danger", remainingPercent: 10, usedPercent: 90, resetsAt: "2026-12-25T10:00:00.000Z" }
+    ];
+    const storageScan = {
+      jobs: [{ id: "j1", bytes: 500, protected: false }],
+      archives: [{ id: "a1", bytes: 300 }],
+      caches: [{ id: "c1", bytes: 200 }],
+      totals: {
+        jobsCount: 1,
+        archivesCount: 1,
+        cachesCount: 1,
+        jobsBytes: 500,
+        archivesBytes: 300,
+        cachesBytes: 200,
+        totalBytes: 1000
+      }
+    };
+    const mockApp = {
+      async callServerTool(req) {
+        if (req.name === "workflow_app_get_settings") return { structuredContent: payload };
+        if (req.name === "workflow_app_usage_refresh") return { structuredContent: usageSnap };
+        if (req.name === "workflow_app_storage") return { structuredContent: storageScan };
+        return { structuredContent: {} };
+      }
+    };
+    let renderFn = () => {};
+    const ctrl = createSettingsController({ app: mockApp, onRender: () => renderFn(), setTimer: () => 1, clearTimer: () => {} });
+    renderFn = createSettingsRenderer({ rootEl, controller: ctrl, doc });
+    await ctrl.loadSettings();
+
+    // Preload usage & storage while usage tab is hidden="until-found" -> suspend Canvas painting
+    await ctrl.refreshUsage({ provider: "chatgpt", forceRefresh: true });
+    await ctrl.scanStorage();
+    const usagePanelHidden = rootEl.querySelector("#cc-panel-usage");
+    assert.equal(usagePanelHidden.getAttribute("hidden"), "until-found");
+    const preloadedCanvases = usagePanelHidden.querySelectorAll("canvas");
+    assert.equal(preloadedCanvases.length, 7);
+    assert.ok(preloadedCanvases.every((c) => c._ctx._record.fills.length === 0), "hidden-tab meters must suspend Canvas painting");
+
+    // Reveal via beforematch -> activates usage tab & paints all 7 canvases cleanly
+    usagePanelHidden.dispatchEvent({ type: "beforematch" });
+    assert.equal(ctrl.state.activeTab, "usage");
+    assert.equal(rootEl.querySelector("#cc-panel-usage").getAttribute("hidden"), null);
+
+    // 4-window fixture renders 4 distinct data-meter-key & 4 distinct <canvas> elements
+    const quotaMeters = rootEl.querySelectorAll(".quota-dm-meter");
+    assert.equal(quotaMeters.length, 4);
+    const quotaKeys = quotaMeters.map((m) => m.getAttribute("data-meter-key"));
+    assert.equal(new Set(quotaKeys).size, 4);
+    assert.deepEqual(quotaKeys, [
+      "quota:chatgpt:0:w1:300:w-ok",
+      "quota:chatgpt:1:w2:1440:w-info",
+      "quota:chatgpt:2:w3:10080:w-warn",
+      "quota:chatgpt:3:w4:43200:w-danger"
+    ]);
+    assert.deepEqual(
+      quotaMeters.map((m) => m.className),
+      [
+        "hw-meter-bezel led-fader-shell is-glow-ok quota-dm-meter omt-tile-front",
+        "hw-meter-bezel led-fader-shell is-glow-info quota-dm-meter omt-tile-front",
+        "hw-meter-bezel led-fader-shell is-glow-warn quota-dm-meter omt-tile-front",
+        "hw-meter-bezel led-fader-shell is-glow-danger quota-dm-meter omt-tile-front"
+      ]
+    );
+    assert.deepEqual(quotaMeters.map((m) => m.getAttribute("data-meter-tone")), ["ok", "info", "warn", "danger"]);
+    assert.deepEqual(quotaMeters.map((m) => m.getAttribute("data-meter-ratio")), ["0.8000", "0.5000", "0.2500", "0.1000"]);
+    assert.ok(quotaMeters.every((m) => m.getAttribute("data-meter-detents") === "4"));
+    const quotaCanvases = quotaMeters.map((m) => m.querySelector("canvas"));
+    assert.equal(new Set(quotaCanvases).size, 4);
+    assert.ok(quotaCanvases.every((c) => c.className === "led-meter" && c.getAttribute("aria-hidden") === "true"));
+    assert.ok(quotaCanvases.every((c) => c._ctx._record.fills.length > 0), "revealed quota canvases must paint");
+
+    const quotaProgress = quotaMeters.map((m) => m.querySelector("progress"));
+    assert.ok(quotaProgress.every((p) => /\bsr-only\b/.test(p.className)));
+    assert.deepEqual(quotaProgress.map((p) => p.getAttribute("value")), ["80", "50", "25", "10"]);
+
+    // 4-tier legend parity
+    const legendItems = rootEl.querySelectorAll(".hw-meter-legend-item");
+    assert.deepEqual(
+      legendItems.map((el) => ({ cls: el.className, text: el.textContent })),
+      [
+        { cls: "hw-meter-legend-item hw-meter-tone-ok", text: "充裕 >60%" },
+        { cls: "hw-meter-legend-item hw-meter-tone-info", text: "中等 36–60%" },
+        { cls: "hw-meter-legend-item hw-meter-tone-warn", text: "偏低 16–35%" },
+        { cls: "hw-meter-legend-item hw-meter-tone-danger", text: "告急 ≤15%" }
+      ]
+    );
+
+    // Storage Canvas 2D occupancy meters (storage:total|reclaimable|active, size sm, tones accent/warn/info)
+    const storageMeters = rootEl.querySelectorAll(".storage-dm-meter");
+    assert.equal(storageMeters.length, 3);
+    assert.deepEqual(storageMeters.map((m) => m.getAttribute("data-meter-key")), [
+      "storage:total",
+      "storage:reclaimable",
+      "storage:active"
+    ]);
+    assert.deepEqual(
+      storageMeters.map((m) => m.className),
+      [
+        "hw-meter-bezel led-fader-shell sm is-glow-accent storage-dm-meter omt-tile-front",
+        "hw-meter-bezel led-fader-shell sm is-glow-warn storage-dm-meter omt-tile-front",
+        "hw-meter-bezel led-fader-shell sm is-glow-info storage-dm-meter omt-tile-front"
+      ]
+    );
+    assert.deepEqual(storageMeters.map((m) => m.getAttribute("data-meter-ratio")), ["0.5000", "0.3000", "0.2000"]);
+    assert.deepEqual(storageMeters.map((m) => m.querySelector("progress").getAttribute("value")), ["50", "30", "20"]);
+    assert.ok(storageMeters.every((m) => m.querySelector("canvas")._ctx._record.fills.length > 0));
+
+    // Repeated render reuses exact <canvas> DOM nodes
+    const storageCanvases1 = storageMeters.map((m) => m.querySelector("canvas"));
+    renderFn();
+    const quotaCanvases2 = rootEl.querySelectorAll(".quota-dm-meter").map((m) => m.querySelector("canvas"));
+    const storageCanvases2 = rootEl.querySelectorAll(".storage-dm-meter").map((m) => m.querySelector("canvas"));
+    assert.deepEqual(quotaCanvases2, quotaCanvases);
+    assert.deepEqual(storageCanvases2, storageCanvases1);
+
+    // Distinct-label reorder creates fresh keys and fresh <canvas> nodes (resets currentRatio immediately, no spring)
+    const reorderedDistinct = structuredClone(ctrl.state.usageSnapshot);
+    reorderedDistinct.rateLimits.windows = [
+      { slot: "w1", windowMins: 300, label: "5h Alpha", remainingPercent: 80, usedPercent: 20, resetsAt: "2026-12-25T10:00:00.000Z" },
+      { slot: "w2", windowMins: 10080, label: "7d Beta", remainingPercent: 10, usedPercent: 90, resetsAt: "2026-12-25T10:00:00.000Z" }
+    ];
+    ctrl.state.usageSnapshot = reorderedDistinct;
+    renderFn();
+    const beforeSwapCanvases = rootEl.querySelectorAll(".quota-dm-meter").map((m) => m.querySelector("canvas"));
+    const beforeSwapKeys = rootEl.querySelectorAll(".quota-dm-meter").map((m) => m.getAttribute("data-meter-key"));
+    const swappedDistinct = structuredClone(reorderedDistinct);
+    swappedDistinct.rateLimits.windows = [
+      reorderedDistinct.rateLimits.windows[1],
+      reorderedDistinct.rateLimits.windows[0]
+    ];
+    ctrl.state.usageSnapshot = swappedDistinct;
+    renderFn();
+    const afterSwapMeters = rootEl.querySelectorAll(".quota-dm-meter");
+    assert.notDeepEqual(afterSwapMeters.map((m) => m.getAttribute("data-meter-key")), beforeSwapKeys);
+    assert.notEqual(afterSwapMeters[0].querySelector("canvas"), beforeSwapCanvases[0]);
+    assert.notEqual(afterSwapMeters[1].querySelector("canvas"), beforeSwapCanvases[1]);
+    assert.equal(env.pendingRafCount, 0, "distinct-label reorder must initialize fresh entries without spring");
+
+    // Duplicate-label/duration reorder (5h 300m 80% <-> 5h 300m 10%) documents positional continuity
+    const dupSnap = structuredClone(ctrl.state.usageSnapshot);
+    dupSnap.rateLimits.windows = [
+      { slot: "5h", windowMins: 300, label: "5h", remainingPercent: 80, usedPercent: 20, resetsAt: "2026-12-25T10:00:00.000Z" },
+      { slot: "5h", windowMins: 300, label: "5h", remainingPercent: 10, usedPercent: 90, resetsAt: "2026-12-25T10:00:00.000Z" }
+    ];
+    ctrl.state.usageSnapshot = dupSnap;
+    renderFn();
+    const dupMeters1 = rootEl.querySelectorAll(".quota-dm-meter");
+    const dupCanvases1 = dupMeters1.map((m) => m.querySelector("canvas"));
+    const dupKeys1 = dupMeters1.map((m) => m.getAttribute("data-meter-key"));
+    const swappedDup = structuredClone(dupSnap);
+    swappedDup.rateLimits.windows = [dupSnap.rateLimits.windows[1], dupSnap.rateLimits.windows[0]];
+    ctrl.state.usageSnapshot = swappedDup;
+    renderFn();
+    const dupMeters2 = rootEl.querySelectorAll(".quota-dm-meter");
+    assert.deepEqual(dupMeters2.map((m) => m.getAttribute("data-meter-key")), dupKeys1);
+    assert.equal(dupMeters2[0].querySelector("canvas"), dupCanvases1[0]);
+    assert.equal(dupMeters2[1].querySelector("canvas"), dupCanvases1[1]);
+    assert.equal(env.pendingRafCount, 1, "duplicate-label/duration swap must reuse positional canvas and spring smoothly");
+
+    // Zero totalBytes safety (no NaN, ratio 0.0000, progress value 0)
+    ctrl.state.storageScan = { jobs: [], archives: [], caches: [], totals: { jobsCount: 0, archivesCount: 0, cachesCount: 0, jobsBytes: 0, archivesBytes: 0, cachesBytes: 0, totalBytes: 0 } };
+    renderFn();
+    assert.deepEqual(rootEl.querySelectorAll(".storage-dm-meter").map((m) => m.getAttribute("data-meter-ratio")), ["0.0000", "0.0000", "0.0000"]);
+    assert.deepEqual(rootEl.querySelectorAll(".storage-dm-meter").map((m) => m.querySelector("progress").getAttribute("value")), ["0", "0", "0"]);
+
+    // dispose() cancels pending rAF and disconnects observers
+    renderFn.dispose();
+    assert.equal(env.pendingRafCount, 0);
+    assert.ok(env.resizeObservers.every((ro) => ro.disconnected));
+    ctrl.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("v3.3 R1 regressions: pipeline danger/reuse/prune, mixed swarm 1/2 detail, valid Effort Fader CSS, and Canvas palette contrast", async () => {
+  const prevDoc = globalThis.document;
+  try {
+    const convId = "conv-v33-r1-reg";
+    const renderSidecar = async (snap) => {
+      const env = createOpticalTestEnv({ width: 220, height: 22, dpr: 2 });
+      const { doc, win } = env;
+      globalThis.document = doc;
+      const rootEl = doc.createElement("div");
+      env.body.appendChild(rootEl);
+      const transport = {
+        getConversationId: () => convId,
+        fetchSnapshot: async () => snap,
+        fetchAgentDetail: async () => ({}),
+        canOpenConversation: () => false,
+        openConversation: () => {},
+        openAuxPaneFile: async () => ({ ok: true })
+      };
+      let renderFn = () => {};
+      const ctrl = createPanelController({ transport, onRender: () => renderFn(), setTimer: () => 1, clearTimer: () => {} });
+      renderFn = createPanelRenderer({ rootEl, controller: ctrl, doc, win });
+      await ctrl.refreshSnapshot({ force: true });
+      return { env, rootEl, ctrl, renderFn };
+    };
+
+    // 1. Current-run failed audit (with 0 swarm errors) turns pipeline meter & reticles to danger + reuses canvas + prunes on empty state
+    const snapAuditErr = makeSnapshot({ convId, etag: "r1-audit-err" });
+    snapAuditErr.digest.activeAgents = [];
+    snapAuditErr.agents = [
+      { ...snapAuditErr.agents[0], agentId: "codex-fail", kind: "subagent", group: "current", outcome: "error" }
+    ];
+    snapAuditErr.digest.swarmSummary.errorWorkers = 0;
+    const { env: envErr, rootEl: rErr, ctrl: cErr, renderFn: rfErr } = await renderSidecar(snapAuditErr);
+    const pipeMeter1 = rErr.querySelector('[data-meter-key="workflow-progress"]');
+    assert.ok(pipeMeter1);
+    assert.equal(pipeMeter1.getAttribute("data-meter-tone"), "danger");
+    assert.equal(pipeMeter1.getAttribute("data-meter-detents"), "6");
+    assert.match(pipeMeter1.className, /\bis-glow-danger\b/);
+    assert.match(pipeMeter1.querySelector("progress").className, /\bsr-only\b/);
+    assert.match(rErr.querySelector(".pipeline-panel").querySelector(".hw-reticle-frame").className, /\bhw-reticle-danger\b/);
+    const pipeCanvas1 = pipeMeter1.querySelector("canvas");
+    rfErr();
+    assert.equal(rErr.querySelector('[data-meter-key="workflow-progress"]').querySelector("canvas"), pipeCanvas1, "Sidecar rerender must reuse pipeline canvas");
+    // Empty-state commit prunes all entries (unobserves shell); next populated render creates a fresh canvas
+    cErr.state.hasWorkflow = false;
+    cErr.state.snapshot = null;
+    rfErr();
+    assert.equal(envErr.resizeObservers[0].targets.size, 0, "Sidecar empty state must prune meter entries");
+    cErr.state.hasWorkflow = true;
+    cErr.state.snapshot = snapAuditErr;
+    rfErr();
+    assert.notEqual(rErr.querySelector('[data-meter-key="workflow-progress"]').querySelector("canvas"), pipeCanvas1);
+    rfErr.dispose();
+    cErr.dispose();
+
+    // 2. Archived failure must NOT turn healthy current pipeline danger
+    const snapArchErr = makeSnapshot({ convId, etag: "r1-arch-err" });
+    snapArchErr.digest.activeAgents = [];
+    snapArchErr.agents = [
+      { ...snapArchErr.agents[0], agentId: "old-fail", kind: "subagent", group: "archived", outcome: "error" }
+    ];
+    snapArchErr.digest.swarmSummary.errorWorkers = 0;
+    const { rootEl: rArch, ctrl: cArch, renderFn: rfArch } = await renderSidecar(snapArchErr);
+    assert.notEqual(rArch.querySelector('[data-meter-key="workflow-progress"]').getAttribute("data-meter-tone"), "danger");
+    rfArch.dispose();
+    cArch.dispose();
+
+    // 3. Mixed swarm (1 completed + 1 closed, 0 running/waiting/error/files) must NOT claim 协作完成
+    const snapMixedSwarm = makeSnapshot({ convId, etag: "r1-mixed-swarm" });
+    snapMixedSwarm.digest.swarmSummary = {
+      totalWorkers: 2,
+      completedWorkers: 1,
+      runningWorkers: 0,
+      errorWorkers: 0,
+      touchedFiles: [],
+      touchedFileCount: 0,
+      targetTab: "agents"
+    };
+    const { rootEl: rMix, ctrl: cMix, renderFn: rfMix } = await renderSidecar(snapMixedSwarm);
+    const swarmTile = rMix.querySelectorAll(".digest-tile")[1];
+    assert.equal(swarmTile.querySelector(".digest-tile-kpi").textContent, "1/2");
+    assert.equal(swarmTile.querySelector(".digest-tile-tag"), null);
+    assert.equal(swarmTile.querySelector(".digest-tile-sub").textContent, "部分已关闭");
+    rfMix.dispose();
+    cMix.dispose();
+
+    // 4. Effort Fader CSS must use var(--hw-bezel-inset) as a standalone shadow entry (never doubled `inset ... var(--fader-track-inset)`)
+    const settingsCss = fs.readFileSync(path.join(rootDir, "mcp", "ui", "settings.css"), "utf8");
+    assert.equal(/inset\s+[^;,]*var\(--(?:fader-track-inset|hw-bezel-inset)\)/i.test(settingsCss), false);
+    assert.equal(/progress\.quota-progress\b/.test(settingsCss), false, "obsolete progress.quota-progress rules must be removed");
+    assert.equal(/^\.sr-only\s*\{/m.test(settingsCss), false, "duplicate .sr-only rule must be removed from settings.css");
+
+    // 5. Exhaustive Light (15 values) + Dark (15 values) hardware.css LED token contrast >= 3:1 against .led-fader-shell bezels
+    const hardwareCss = fs.readFileSync(path.join(rootDir, "mcp", "ui", "hardware.css"), "utf8");
+    const tones = ["accent", "ok", "info", "warn", "danger"];
+    const blocks = parseCssRuleBlocks(hardwareCss.replace(/\/\*[\s\S]*?\*\//g, ""));
+    let lightChecked = 0;
+    let darkChecked = 0;
+    for (const tone of tones) {
+      const lightRule = blocks.find((b) => b.selector === `.hw-meter-tone-${tone}`);
+      const darkRule = blocks.find((b) => b.selector === `[data-theme="dark"] .hw-meter-tone-${tone}`);
+      assert.ok(lightRule, `Missing Light tone rule .hw-meter-tone-${tone}`);
+      assert.ok(darkRule, `Missing Dark tone rule [data-theme="dark"] .hw-meter-tone-${tone}`);
+      for (const role of ["bright", "main", "dim"]) {
+        const lm = lightRule.body.match(new RegExp(`--hw-led-${role}:\\s*(#[0-9a-fA-F]{6})\\s*;`));
+        const dm = darkRule.body.match(new RegExp(`--hw-led-${role}:\\s*(#[0-9a-fA-F]{6})\\s*;`));
+        assert.ok(lm, `Missing Light --hw-led-${role} for ${tone}`);
+        assert.ok(dm, `Missing Dark --hw-led-${role} for ${tone}`);
+        lightChecked += 1;
+        darkChecked += 1;
+        assert.ok(contrastRatioHex(lm[1], "#eef1f6") >= 3.0, `Light ${tone}.${role} (${lm[1]}) < 3:1 vs #eef1f6`);
+        assert.ok(contrastRatioHex(dm[1], "#0a0c10") >= 3.0, `Dark ${tone}.${role} (${dm[1]}) < 3:1 vs #0a0c10`);
+      }
+    }
+    assert.equal(lightChecked, 15);
+    assert.equal(darkChecked, 15);
   } finally {
     globalThis.document = prevDoc;
   }

@@ -29,6 +29,11 @@ import {
   createEmptySeverityCounts,
   normalizeSeverity
 } from "./lib/severity.mjs";
+import {
+  MAX_READ_FILE_BYTES,
+  MAX_TOOL_CALLS,
+  estimateRequiredReadCalls
+} from "./lib/http-chat-engine.mjs";
 import { buildWinJobSpawnSpec, makeWinJobName } from "./lib/win-job.mjs";
 import {
   MAX_REVIEW_ROUNDS,
@@ -1172,6 +1177,45 @@ function classifyInspectionSegment(segment, effectiveCwd, cwd, stateDir) {
   return { kind: "other", valid: false, needsDiffEvidence: false, nextCwd: effectiveCwd };
 }
 
+export function detectUninspectedPlanReview({ jobMeta = null, stagedPlanSnapshotPath = null } = {}) {
+  if (!jobMeta || !Array.isArray(jobMeta.workspaceInspection?.fullyReadFiles)) {
+    return {
+      uninspected: true,
+      state: "missing_telemetry",
+      reason: "HTTP Chat plan review job missing workspaceInspection.fullyReadFiles telemetry"
+    };
+  }
+  if (!stagedPlanSnapshotPath) {
+    return {
+      uninspected: true,
+      state: "missing_snapshot",
+      reason: "staged plan snapshot path is missing for non-inlined plan review"
+    };
+  }
+  let targetReal;
+  try {
+    targetReal = fs.realpathSync(stagedPlanSnapshotPath);
+  } catch {
+    return {
+      uninspected: true,
+      state: "missing_snapshot",
+      reason: "staged plan snapshot file is missing or unreadable"
+    };
+  }
+  const cmpTarget = normalizeComparePath(targetReal);
+  const matched = jobMeta.workspaceInspection.fullyReadFiles.some(
+    (entry) => typeof entry === "string" && entry.trim() && normalizeComparePath(entry) === cmpTarget
+  );
+  if (!matched) {
+    return {
+      uninspected: true,
+      state: "zero_inspection",
+      reason: "HTTP Chat reviewer did not completely read the staged plan snapshot via read_file"
+    };
+  }
+  return { uninspected: false, state: "inspected" };
+}
+
 export function detectUninspectedCodeReview({
   output,
   jobMeta = null,
@@ -2199,6 +2243,37 @@ async function runAudit(mode, flags) {
     });
     let planContextComplete = route.engine === "codex_cli" ? true : promptDetails.planInlined;
 
+    if (route.engine === "native_http_chat" && !planContextComplete) {
+      const planBytes = Buffer.byteLength(planText, "utf8");
+      const minRequiredReads = planBytes <= MAX_READ_FILE_BYTES ? estimateRequiredReadCalls(planText) : Infinity;
+      if (planBytes > MAX_READ_FILE_BYTES || minRequiredReads > MAX_TOOL_CALLS) {
+        const reasonDetail =
+          planBytes > MAX_READ_FILE_BYTES
+            ? `${planBytes} bytes exceeds the ${MAX_READ_FILE_BYTES}-byte native_http_chat read_file limit`
+            : `requires at least ${minRequiredReads} paginated reads, exceeding the ${MAX_TOOL_CALLS} read_file tool-call budget`;
+        const outcome = await finishAudit(stateDir, {
+          key: auditKey,
+          runId,
+          mode,
+          round,
+          exitCode: 1,
+          signal: null,
+          stagedReviewPath: null,
+          stagedPlanSnapshotPath,
+          verdict: null,
+          sessionId: null,
+          jobId,
+          jobsRoot: root
+        });
+        finished = true;
+        discardQueuedJob(jobId, ctx);
+        process.stderr.write(
+          `PLAN_SNAPSHOT_TOO_LARGE: Plan file (${reasonDetail}) for ${mode} review (${outcome.reason}). Split or trim ${input.filePath} before running Codex review.\n`
+        );
+        return 1;
+      }
+    }
+
     const readRoots = [...new Set([stateDir, path.dirname(input.filePath)])];
     const childEnv = {
       ...process.env,
@@ -2473,6 +2548,36 @@ async function runAudit(mode, flags) {
           finished = true;
           process.stderr.write(
             `WORKSPACE_MUTATED_DURING_REVIEW: Audit code round ${round} workspace tree changed (pre=${preSnap.treeSha}, post=${postSnap.treeSha ?? "null"}) (${outcome.reason}).\n`
+          );
+          if (errText) process.stderr.write(errText);
+          return 1;
+        }
+      }
+      if (mode === "plan" && !planContextComplete && route.engine === "native_http_chat") {
+        const jobMeta = activeJobId ? readMeta(activeJobId, ctx) : null;
+        const inspection = detectUninspectedPlanReview({
+          jobMeta,
+          stagedPlanSnapshotPath
+        });
+        if (inspection.uninspected) {
+          const outcome = await finishAudit(stateDir, {
+            key: auditKey,
+            runId,
+            mode,
+            round,
+            exitCode: 1,
+            signal: null,
+            stagedReviewPath: null,
+            stagedPlanSnapshotPath,
+            verdict: null,
+            sessionId,
+            jobId: activeJobId,
+            jobsRoot: root
+          });
+          finished = true;
+          if (out) process.stdout.write(out.endsWith("\n") ? out : `${out}\n`);
+          process.stderr.write(
+            `UNINSPECTED_REVIEW: Audit plan round ${round} ${inspection.reason} [${inspection.state}] (${outcome.reason}).\n`
           );
           if (errText) process.stderr.write(errText);
           return 1;

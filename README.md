@@ -11,7 +11,7 @@ Clarify before coding · Multi-round adversarial plan & code reviews · Native `
 **English** · [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/AaronWu77/My-Workflow/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v3.2-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v3.2)
+[![Release](https://img.shields.io/badge/release-v3.3-4f46e5.svg)](https://github.com/AaronWu77/My-Workflow/releases/tag/v3.3)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981.svg)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-0284c7.svg)](https://nodejs.org/)
 
@@ -57,12 +57,14 @@ Every coding request follows a predictable, review-gated pipeline instead of jum
 ### Fast, Token-Efficient Multi-Round Reviews
 
 - **Full Depth, Less Noise** — Keeps full reasoning effort across rounds R1–R5 without stepping down quality, while reusing prior review sessions and sending focused incremental diffs on follow-up rounds.
+- **High-Budget HTTP Chat Runtime (`native_http_chat`)** — Supports `120` read-only tool calls (`128` in write mode), `60` turns, `8 MiB` context, UTF-8 byte-safe `read_file` pagination (`800` lines / `64 KiB`), fail-closed full plan inspection gating, and graceful read-only wrap-up when budgets or deadlines approach.
 - **Anti-Defensive Coding Contract** — Encourages clean, fail-fast code that validates real external/IO boundaries instead of wrapping internal logic in speculative `try/catch` blocks or silent fallbacks.
 
-### Two Synchronized Dark & Light Panels
+### Two Synchronized Hardware-Instrument Dark & Light Panels
 
-- **Left Control Center** — Configure review round policies, model routing, API providers, 5h/7d quota & request history, themes (4 neutral palettes, Matte & Liquid Glass surfaces, optional contour backdrop), a **Storage Recycle Manager**, and safe one-click GitHub Release updates.
-- **Right Sidecar Live Panel** — Automatically binds to the active Antigravity conversation, showing live 6-step progress, Swarm member activity & model assignments, plain-language review summaries, same-conversation archive replay, and safe inline audit cancellation.
+- **Unified Hardware Pixel Design** — Both panels share an outer `6px` precision chassis framed by 4-corner aiming reticles, a strict `<= 6px` radius hierarchy, 5×5 dot-matrix pixel icons with tactile keycap buttons and 8-step mechanical refresh rotation, high-contrast inverted solid active tabs, and persistent **Canvas 2D 4-row optical LED meters** with radial head glow and critically-damped spring animation.
+- **Left Control Center** — Configure review round policies, model routing, API providers, 4-tier Canvas 2D 5h/7d quota meters & request history, themes (4 neutral palettes, Matte & Liquid Glass surfaces, optional contour backdrop) in a compact Hardware Config Matrix, a **Storage Recycle Manager** with 3 live occupancy meters, and safe one-click GitHub Release updates.
+- **Right Sidecar Live Panel** — Automatically binds to the active Antigravity conversation, showing live 6-step Canvas 2D progress, a **clickable 3-cell KPI strip** (`Plan` · `Swarm` · `Code` jumping directly to target tabs), Swarm member activity & model assignments, plain-language review summaries, same-conversation archive replay, and safe inline audit cancellation.
 
 > Both compiled UI bundles are committed to the repository so the plugin works immediately after install.
 
@@ -193,10 +195,10 @@ npm test
 npm run check:privacy
 ```
 
-**Upgrading from v1.x / v2.x to v3.2:**
+**Upgrading from v1.x / v2.x / v3.x to v3.3:**
 - If upgrading from `v1.x`, stop any running `v1.x` `my-workflow` MCP or runner processes before upgrading.
 - On first launch after upgrading, existing `providers.json` and `settings.json` are migrated automatically without modifying `credentials.json`.
-- Restart Antigravity after upgrading so the `v3.2` MCP server and Sidecar load cleanly. See [CHANGELOG.md](./CHANGELOG.md) for full release notes.
+- Restart Antigravity after upgrading so the `v3.3` MCP server and Sidecar load cleanly. See [CHANGELOG.md](./CHANGELOG.md) for full release notes.
 
 </details>
 

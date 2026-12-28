@@ -1,6 +1,11 @@
 import { EXTERNAL_PROVIDER_PREFIX, POLICY_OPTIONS } from "./constants.js";
 import { resolveTargetNativeFamilyEffort } from "./controller.js";
-import { buildDotGlyph, buildPixelMosaicTail, resolvePixelToneForVendor } from "../visual-primitives.js";
+import {
+  buildCornerReticles,
+  buildDotGlyph,
+  buildPixelMosaicTail,
+  resolvePixelToneForVendor
+} from "../visual-primitives.js";
 import {
   codingEngineLabel,
   escapeCss,
@@ -398,11 +403,6 @@ export function createOrchestrationRenderer({
   sliderRuntimeState = null
 }) {
   function focusStageCard(stage) {
-    const focusKeyMap = {
-      plan: "policy:plan",
-      coding: "swarm:select",
-      code: "policy:code"
-    };
     controller.setFocusedStage(stage);
     const card = rootEl.querySelector?.(`#stage-card-${stage}`);
     const prefersReduced =
@@ -411,8 +411,10 @@ export function createOrchestrationRenderer({
       behavior: prefersReduced ? "auto" : "smooth",
       block: "nearest"
     });
-    const focusKey = focusKeyMap[stage];
-    const target = focusKey ? rootEl.querySelector?.(`[data-focus-key="${escapeCss(focusKey)}"]`) : null;
+    const target =
+      stage === "coding"
+        ? rootEl.querySelector?.(`[data-focus-key="swarm:select"]`)
+        : rootEl.querySelector?.(`#cc-policy-${stage}`)?.querySelector?.('[aria-checked="true"]');
     target?.focus?.({ preventScroll: true });
   }
 
@@ -584,7 +586,7 @@ export function createOrchestrationRenderer({
       hasOverride || hasWarning
         ? el("button", {
             type: "button",
-            className: "btn",
+            className: "btn hw-key",
             "data-focus-key": `codex:${mode}:reset`,
             textContent: "恢复跟随默认",
             onclick: () => void controller.resetCodexStageOverride(mode)
@@ -905,6 +907,7 @@ export function createOrchestrationRenderer({
       groups,
       sliderSpec,
       disabled: st.saving,
+      refreshing: Boolean(st.syncing),
       renderToken: tokenForNode,
       onToggle: onPopoverToggle,
       onEscape: onPopoverEscape,
@@ -927,13 +930,64 @@ export function createOrchestrationRenderer({
     const stageTone = hasWarning
       ? "neutral"
       : resolvePixelToneForVendor(activeProvider?.id || preview.providerId || preview.model || "openai");
+    const isFocused = st.focusedStage === mode;
+
+    const selectPolicyOption = (targetOpt) => {
+      const focusKey = `policy:${mode}:${targetOpt.value}`;
+      rootEl.querySelector?.(`[data-focus-key="${escapeCss(focusKey)}"]`)?.focus?.({ preventScroll: true });
+      if (selectedPolicy !== targetOpt.value) {
+        void controller.updateReviewPolicy(mode, targetOpt.value);
+      }
+    };
+
+    const policyRadios = POLICY_OPTIONS.map((opt, idx) => {
+      const isActive = selectedPolicy === opt.value;
+      return el("button", {
+        type: "button",
+        role: "radio",
+        className: `hw-seg-opt${isActive ? " is-active" : ""}`,
+        "data-focus-key": `policy:${mode}:${opt.value}`,
+        "data-policy-value": opt.value,
+        tabindex: isActive ? 0 : -1,
+        "aria-checked": isActive ? "true" : "false",
+        textContent: opt.label,
+        onclick: () => {
+          if (selectedPolicy !== opt.value) {
+            void controller.updateReviewPolicy(mode, opt.value);
+          }
+        },
+        onkeydown: (ev) => {
+          let nextIdx = -1;
+          if (ev.key === "ArrowRight" || ev.key === "ArrowDown") {
+            nextIdx = (idx + 1) % POLICY_OPTIONS.length;
+          } else if (ev.key === "ArrowLeft" || ev.key === "ArrowUp") {
+            nextIdx = (idx - 1 + POLICY_OPTIONS.length) % POLICY_OPTIONS.length;
+          } else if (ev.key === "Home") {
+            nextIdx = 0;
+          } else if (ev.key === "End") {
+            nextIdx = POLICY_OPTIONS.length - 1;
+          } else if (ev.key === " " || ev.key === "Spacebar" || ev.key === "Enter") {
+            ev.preventDefault?.();
+            if (selectedPolicy !== opt.value) {
+              void controller.updateReviewPolicy(mode, opt.value);
+            }
+            return;
+          }
+          if (nextIdx >= 0) {
+            ev.preventDefault?.();
+            selectPolicyOption(POLICY_OPTIONS[nextIdx]);
+          }
+        }
+      });
+    });
 
     return el(
       "div",
       {
         id: `stage-card-${mode}`,
-        className: `section-card stage-card stage-${mode} omt-group${st.focusedStage === mode ? " is-focused" : ""}`
+        className: `section-card stage-card stage-${mode} omt-group${isFocused ? " is-focused hw-reticle-host" : ""}`
       },
+      isFocused ? buildCornerReticles(doc, { tone: hasWarning ? "danger" : "accent" }) : null,
       el(
         "div",
         { className: "stage-card-head omt-tile omt-stage-head-tile" },
@@ -961,22 +1015,16 @@ export function createOrchestrationRenderer({
       el(
         "div",
         { className: "field-group" },
-        el("label", { for: policySelectId, className: "field-label", textContent: "审核轮次策略" }),
+        el("span", { className: "field-label", textContent: "审核轮次策略" }),
         el(
-          "select",
+          "div",
           {
             id: policySelectId,
-            className: "select-input",
-            "data-focus-key": `policy:${mode}`,
-            onchange: (e) => void controller.updateReviewPolicy(mode, e.target.value)
+            className: "hw-seg-group policy-seg-group",
+            role: "radiogroup",
+            "aria-label": `${title}审核轮次策略`
           },
-          POLICY_OPTIONS.map((opt) =>
-            el("option", {
-              value: opt.value,
-              textContent: opt.label,
-              selected: selectedPolicy === opt.value
-            })
-          )
+          policyRadios
         )
       ),
       el(
@@ -1021,7 +1069,7 @@ export function createOrchestrationRenderer({
       isExternalCoding || hasCodingWarning || !isSwarmInherit
         ? el("button", {
             type: "button",
-            className: "btn",
+            className: "btn hw-key",
             "data-focus-key": "swarm:reset",
             textContent: "恢复跟随主模型",
             onclick: () => void controller.updateSwarmCodingSelection("inherit", "follow")
@@ -1324,6 +1372,7 @@ export function createOrchestrationRenderer({
       moreSection,
       sliderSpec: codingSliderSpec,
       disabled: st.saving,
+      refreshing: Boolean(st.syncing),
       renderToken: tokenForNode,
       onToggle: onPopoverToggle,
       onEscape: onPopoverEscape,
@@ -1346,13 +1395,15 @@ export function createOrchestrationRenderer({
     const codingTone = hasCodingWarning
       ? "neutral"
       : resolvePixelToneForVendor(codingPreview.providerId || codingPreview.model || "gemini");
+    const isCodingFocused = st.focusedStage === "coding";
 
     const step4Card = el(
       "div",
       {
         id: "stage-card-coding",
-        className: `section-card stage-card stage-coding omt-group${st.focusedStage === "coding" ? " is-focused" : ""}`
+        className: `section-card stage-card stage-coding omt-group${isCodingFocused ? " is-focused hw-reticle-host" : ""}`
       },
+      isCodingFocused ? buildCornerReticles(doc, { tone: hasCodingWarning ? "danger" : "accent" }) : null,
       el(
         "div",
         { className: "stage-card-head omt-tile omt-stage-head-tile" },

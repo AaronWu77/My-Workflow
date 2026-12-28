@@ -1,6 +1,6 @@
 import { DEFAULT_PROVIDER_PRESETS } from "./constants.js";
 import { engineBadgeMeta, formatModelOptionLabel, probeCapabilitySummary } from "./format.js";
-import { buildPixelMosaicTail, resolvePixelToneForVendor } from "../visual-primitives.js";
+import { buildPixelMosaicTail, buildPxIcon, resolvePixelToneForVendor } from "../visual-primitives.js";
 
 export function createProvidersRenderer({
   el,
@@ -24,14 +24,18 @@ export function createProvidersRenderer({
           "div",
           { className: "section-head-row" },
           el("div", { className: "section-title", textContent: "全局默认模型与运行参数" }),
-          el("button", {
-            type: "button",
-            className: "btn",
-            "data-focus-key": "runtime:refresh",
-            disabled: st.usageLoading,
-            textContent: st.usageLoading ? "读取中…" : "↻ 读取运行时",
-            onclick: () => void controller.refreshUsage({ forceRefresh: false })
-          })
+          el(
+            "button",
+            {
+              type: "button",
+              className: `btn hw-key${st.usageLoading ? " is-spinning" : ""}`,
+              "data-focus-key": "runtime:refresh",
+              disabled: st.usageLoading,
+              onclick: () => void controller.refreshUsage({ forceRefresh: false })
+            },
+            buildPxIcon(doc, "refresh", { size: 11 }),
+            st.usageLoading ? "读取中…" : "读取运行时"
+          )
         ),
         el("div", {
           className: "stage-subtitle",
@@ -95,14 +99,18 @@ export function createProvidersRenderer({
         "div",
         { className: "section-head-row" },
         el("div", { className: "section-title", textContent: "全局默认模型与运行参数" }),
-        el("button", {
-          type: "button",
-          className: "btn",
-          "data-focus-key": "runtime:refresh",
-          disabled: st.usageLoading,
-          textContent: st.usageLoading ? "读取中…" : "↻ 读取运行时",
-          onclick: () => void controller.refreshUsage({ forceRefresh: false })
-        })
+        el(
+          "button",
+          {
+            type: "button",
+            className: `btn hw-key${st.usageLoading ? " is-spinning" : ""}`,
+            "data-focus-key": "runtime:refresh",
+            disabled: st.usageLoading,
+            onclick: () => void controller.refreshUsage({ forceRefresh: false })
+          },
+          buildPxIcon(doc, "refresh", { size: 11 }),
+          st.usageLoading ? "读取中…" : "读取运行时"
+        )
       ),
       el("div", {
         className: "stage-subtitle",
@@ -283,13 +291,17 @@ export function createProvidersRenderer({
         "div",
         { className: "section-head-row" },
         el("div", { className: "section-title", textContent: "一键接入预设线路" }),
-        el("button", {
-          type: "button",
-          className: "btn primary",
-          "data-focus-key": "provider:new",
-          textContent: "+ 新增自定义线路",
-          onclick: () => openProviderEditorDialog(null)
-        })
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn primary hw-key",
+            "data-focus-key": "provider:new",
+            onclick: () => openProviderEditorDialog(null)
+          },
+          buildPxIcon(doc, "plus", { size: 10 }),
+          "新增自定义线路"
+        )
       ),
       el(
         "div",
@@ -297,7 +309,7 @@ export function createProvidersRenderer({
         presets.map((preset) =>
           el("button", {
             type: "button",
-            className: "btn",
+            className: "btn hw-key",
             "data-focus-key": `preset:${preset.id}`,
             textContent: preset.label,
             onclick: () => {
@@ -378,6 +390,10 @@ export function createProvidersRenderer({
             el(
               "div",
               { className: "provider-card-title" },
+              el("span", {
+                className: `hw-status-led${isDefault ? " is-ok" : merged.keyConfigured || isOAuth ? " is-active" : ""}`,
+                "aria-hidden": "true"
+              }),
               el("span", { textContent: merged.label || merged.id }),
               el("span", { className: "badge", textContent: merged.id }),
               isDefault ? el("span", { className: "badge accent", textContent: "默认" }) : null,
@@ -402,7 +418,7 @@ export function createProvidersRenderer({
             { className: "provider-card-actions omt-tile-front" },
             el("button", {
               type: "button",
-              className: "btn",
+              className: "btn hw-key",
               "data-focus-key": `provider:default:${merged.id}`,
               disabled: isDefault || st.providerBusy,
               textContent: isDefault ? "当前默认" : "设为默认",
@@ -410,7 +426,7 @@ export function createProvidersRenderer({
             }),
             el("button", {
               type: "button",
-              className: "btn",
+              className: "btn hw-key",
               "data-focus-key": `provider:test:${merged.id}`,
               disabled: st.providerBusy,
               textContent: "测试连通性",
@@ -423,7 +439,7 @@ export function createProvidersRenderer({
             !isOAuth
               ? el("button", {
                   type: "button",
-                  className: "btn",
+                  className: "btn hw-key",
                   "data-focus-key": `provider:edit:${merged.id}`,
                   disabled: st.providerBusy,
                   textContent: "编辑 / 配 Key",
@@ -433,7 +449,7 @@ export function createProvidersRenderer({
             !isOAuth && merged.id !== "chatgpt"
               ? el("button", {
                   type: "button",
-                  className: "btn danger",
+                  className: "btn danger hw-key",
                   "data-focus-key": `provider:delete:${merged.id}`,
                   disabled: st.providerBusy,
                   textContent: "删除",

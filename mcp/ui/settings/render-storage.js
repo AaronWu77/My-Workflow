@@ -40,7 +40,7 @@ function summarizeScan(scan) {
  * Zero innerHTML: pure createElFactory DOM nodes + createElementNS pixel mosaic tails.
  */
 export function createStorageRenderer({ el, doc, controller }) {
-  return function renderStorageSection(st) {
+  return function renderStorageSection(st, meterManager, activeMeterKeys) {
     const scan = st.storageScan;
     const sum = summarizeScan(scan);
     const pending = st.storageConfirmPending;
@@ -72,7 +72,7 @@ export function createStorageRenderer({ el, doc, controller }) {
         { className: "omt-tile-aside" },
         el("button", {
           type: "button",
-          className: "btn btn-sm",
+          className: "btn btn-sm hw-key",
           "data-focus-key": "storage:scan",
           disabled: busy,
           textContent: st.storageLoading ? "扫描中…" : "重新扫描",
@@ -90,27 +90,60 @@ export function createStorageRenderer({ el, doc, controller }) {
             { className: "omt-tile omt-metric-tile" },
             buildPixelMosaicTail(doc, "neutral", { seed: 13, cols: 12, rows: 6 }),
             el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
-            el("div", { className: "metric-label", textContent: "任务日志" }),
-            el("div", { className: "metric-value", textContent: fmtBytes(sum.jobsBytes) }),
-            el("div", { className: "metric-sub", textContent: `${sum.jobsCount} 条 Job` })
+            el("div", { className: "metric-label omt-tile-front", textContent: "任务日志" }),
+            el("div", { className: "metric-value omt-tile-front", textContent: fmtBytes(sum.jobsBytes) }),
+            el("div", { className: "metric-sub omt-tile-front", textContent: `${sum.jobsCount} 条 Job` }),
+            meterManager.mount(
+              "storage:total",
+              {
+                ratio: sum.totalBytes > 0 ? sum.jobsBytes / sum.totalBytes : 0,
+                tone: "accent",
+                size: "sm",
+                ariaLabel: "任务日志占比",
+                className: "storage-dm-meter omt-tile-front"
+              },
+              activeMeterKeys
+            )
           ),
           el(
             "div",
             { className: "omt-tile omt-metric-tile" },
             buildPixelMosaicTail(doc, "storage", { seed: 29, cols: 12, rows: 6 }),
             el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
-            el("div", { className: "metric-label", textContent: "归档记录" }),
-            el("div", { className: "metric-value", textContent: fmtBytes(sum.archivesBytes) }),
-            el("div", { className: "metric-sub", textContent: `${sum.archivesCount} 份归档` })
+            el("div", { className: "metric-label omt-tile-front", textContent: "归档记录" }),
+            el("div", { className: "metric-value omt-tile-front", textContent: fmtBytes(sum.archivesBytes) }),
+            el("div", { className: "metric-sub omt-tile-front", textContent: `${sum.archivesCount} 份归档` }),
+            meterManager.mount(
+              "storage:reclaimable",
+              {
+                ratio: sum.totalBytes > 0 ? sum.archivesBytes / sum.totalBytes : 0,
+                tone: "warn",
+                size: "sm",
+                ariaLabel: "归档记录占比",
+                className: "storage-dm-meter omt-tile-front"
+              },
+              activeMeterKeys
+            )
           ),
           el(
             "div",
             { className: "omt-tile omt-metric-tile" },
             buildPixelMosaicTail(doc, "updater", { seed: 47, cols: 12, rows: 6 }),
             el("div", { className: "omt-tile-glint", "aria-hidden": "true" }),
-            el("div", { className: "metric-label", textContent: "可丢弃缓存" }),
-            el("div", { className: "metric-value", textContent: fmtBytes(sum.cachesBytes) }),
-            el("div", { className: "metric-sub", textContent: `${sum.cachesCount} 个缓存文件` })
+            el("div", { className: "metric-label omt-tile-front", textContent: "可丢弃缓存" }),
+            el("div", { className: "metric-value omt-tile-front", textContent: fmtBytes(sum.cachesBytes) }),
+            el("div", { className: "metric-sub omt-tile-front", textContent: `${sum.cachesCount} 个缓存文件` }),
+            meterManager.mount(
+              "storage:active",
+              {
+                ratio: sum.totalBytes > 0 ? sum.cachesBytes / sum.totalBytes : 0,
+                tone: "info",
+                size: "sm",
+                ariaLabel: "可丢弃缓存占比",
+                className: "storage-dm-meter omt-tile-front"
+              },
+              activeMeterKeys
+            )
           )
         )
       : el("div", {
@@ -123,7 +156,7 @@ export function createStorageRenderer({ el, doc, controller }) {
       { className: "storage-policy-row" },
       el("button", {
         type: "button",
-        className: "btn btn-sm",
+        className: "btn btn-sm hw-key",
         "data-focus-key": "storage:policy:7d",
         disabled: busy,
         textContent: "清理 7 天前任务",
@@ -131,7 +164,7 @@ export function createStorageRenderer({ el, doc, controller }) {
       }),
       el("button", {
         type: "button",
-        className: "btn btn-sm",
+        className: "btn btn-sm hw-key",
         "data-focus-key": "storage:policy:keep50",
         disabled: busy,
         textContent: "保留最近 50 条任务",
@@ -139,7 +172,7 @@ export function createStorageRenderer({ el, doc, controller }) {
       }),
       el("button", {
         type: "button",
-        className: "btn btn-sm",
+        className: "btn btn-sm hw-key",
         "data-focus-key": "storage:policy:archives",
         disabled: busy,
         textContent: "清空全部归档",
@@ -147,7 +180,7 @@ export function createStorageRenderer({ el, doc, controller }) {
       }),
       el("button", {
         type: "button",
-        className: "btn btn-sm",
+        className: "btn btn-sm hw-key",
         "data-focus-key": "storage:policy:caches",
         disabled: busy,
         textContent: "清理缓存",
@@ -176,7 +209,7 @@ export function createStorageRenderer({ el, doc, controller }) {
             { className: "inline-confirm-actions" },
             el("button", {
               type: "button",
-              className: "btn danger",
+              className: "btn danger hw-key",
               "data-focus-key": "storage:confirm",
               disabled: st.storageCleaning || (pJobs === 0 && pArchives === 0 && pCaches === 0),
               textContent: st.storageCleaning ? "清理中…" : "确认清理",
@@ -184,7 +217,7 @@ export function createStorageRenderer({ el, doc, controller }) {
             }),
             el("button", {
               type: "button",
-              className: "btn",
+              className: "btn hw-key",
               "data-focus-key": "storage:cancel",
               disabled: st.storageCleaning,
               textContent: "取消",
@@ -210,7 +243,7 @@ export function createStorageRenderer({ el, doc, controller }) {
           selectedSpec
             ? el("button", {
                 type: "button",
-                className: "btn primary btn-sm",
+                className: "btn primary btn-sm hw-key",
                 "data-focus-key": "storage:preview-selected",
                 disabled: busy,
                 textContent: "预览选中项",
@@ -358,6 +391,7 @@ export function createStorageRenderer({ el, doc, controller }) {
         "aria-labelledby": "cc-storage-heading"
       },
       head,
+      el("div", { className: "hw-px-rule", "aria-hidden": "true" }),
       st.storageError
         ? el(
             "div",

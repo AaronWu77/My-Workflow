@@ -3,18 +3,21 @@ import {
   APPEARANCE_DEFAULTS,
   applyAppearanceAttributes,
   bindTileGlintPointer,
+  buildCornerReticles,
   buildDotGlyph,
   buildDotMatrixBanner,
   buildDotMatrixCanvas,
-  buildDotMatrixMeter,
   buildPixelMosaicTail,
+  buildPxIcon,
   buildTopoBackdrop,
+  createOpticalMeterManager,
+  formatDisplayVersion,
   resolvePixelToneForVendor
 } from "./visual-primitives.js";
 
 /* global __MY_WORKFLOW_VERSION__ */
 export const CLIENT_VERSION =
-  typeof __MY_WORKFLOW_VERSION__ === "string" ? __MY_WORKFLOW_VERSION__ : "3.2.0";
+  typeof __MY_WORKFLOW_VERSION__ === "string" ? __MY_WORKFLOW_VERSION__ : "3.3.0";
 
 const POLL_INTERVAL_MS = 1500;
 const EMPTY_POLL_INTERVAL_MS = 2500;
@@ -1370,16 +1373,25 @@ function sortReviewsNewestFirst(reviews) {
   });
 }
 
-function makeFileChip(item, openFileUri) {
+function statusDotTone(cls) {
+  if (cls === "running" || cls === "completed" || cls === "done") return "ok";
+  if (cls === "waiting") return "warn";
+  if (cls === "error" || cls === "killed") return "danger";
+  return "muted";
+}
+
+function makeFileChip(item, openFileUri, doc = typeof document !== "undefined" ? document : null) {
   const uri = typeof item === "string" ? pathToFileUri(item) : item?.uri;
   const label = typeof item === "string" ? item.split(/[\\/]/).pop() || item : item?.label || uriToDisplayPath(uri);
   const fullPath = typeof item === "string" ? item : item?.path || uriToDisplayPath(uri);
+  const accessLabel = fullPath ? `打开文件 ${fullPath}` : `打开文件 ${label}`;
   return el(
     "button",
     {
       type: "button",
       className: "file-chip",
       title: fullPath ? `在侧边栏打开 ${fullPath}` : `在侧边栏打开 ${label}`,
+      "aria-label": accessLabel,
       onclick: async (ev) => {
         ev.stopPropagation();
         const btn = ev.currentTarget;
@@ -1391,7 +1403,7 @@ function makeFileChip(item, openFileUri) {
         }
       }
     },
-    el("span", { textContent: "↗" }),
+    doc ? buildPxIcon(doc, "openExternal", { size: 10 }) : null,
     el("span", { textContent: label })
   );
 }
@@ -1400,10 +1412,17 @@ function makeFileChip(item, openFileUri) {
  * Pure DOM renderer bound to a root element and panel controller.
  * Exported so unit/DOM tests can exercise the exact production render pipeline.
  */
-export function createPanelRenderer({ rootEl, controller, doc = null }) {
+export function createPanelRenderer({ rootEl, controller, doc = null, win = null }) {
   function activeDoc() {
     return doc || (typeof document !== "undefined" ? document : null);
   }
+
+  function activeWin() {
+    return win || (typeof window !== "undefined" ? window : null);
+  }
+
+  const meterDoc = activeDoc();
+  const meterManager = meterDoc ? createOpticalMeterManager(meterDoc, activeWin()) : null;
 
   function syncRoot(shellNode) {
     rootEl.replaceChildren(shellNode);
@@ -1429,7 +1448,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     const label = agent.name || agent.agentId;
     return el("button", {
       type: "button",
-      className: "icon-btn agent-open-conv-btn",
+      className: "icon-btn hw-key agent-open-conv-btn",
       "data-focus-key": focusKey,
       "aria-label": `打开 ${label} 对话`,
       title: `打开 ${label} 对话`,
@@ -1610,6 +1629,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     }
 
     if (detail.fileUris.length > 0) {
+      const d = activeDoc();
       blocks.push(
         el(
           "div",
@@ -1618,7 +1638,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           el(
             "div",
             { className: "file-chip-list" },
-            detail.fileUris.map((f) => makeFileChip(f, (uri) => controller.openFileUri(uri)))
+            detail.fileUris.map((f) => makeFileChip(f, (uri) => controller.openFileUri(uri), d))
           )
         )
       );
@@ -1705,7 +1725,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
             el(
               "div",
               { className: "agent-identity" },
-              el("span", { className: `status-dot ${meta.cls}`, "aria-hidden": "true" }),
+              el("span", { className: `status-dot ${meta.cls} hw-led-sq ${statusDotTone(meta.cls)}`, "aria-hidden": "true" }),
               el("span", { className: "agent-name", textContent: a.name || a.agentId }),
               modelLabel
                 ? el("span", {
@@ -1811,7 +1831,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
             el(
               "div",
               { className: "file-chip-list" },
-              touchedFiles.map((f) => makeFileChip(f, (uri) => controller.openFileUri(uri)))
+              touchedFiles.map((f) => makeFileChip(f, (uri) => controller.openFileUri(uri), d))
             )
           )
         : null,
@@ -1935,7 +1955,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
 
     return el(
       "section",
-      { className: "swarm-panel", "aria-label": "并行编码协作进展" },
+      { className: "swarm-panel", "data-section-id": "swarm-section", "aria-label": "并行编码协作进展" },
       el(
         "div",
         { className: "pipeline-head" },
@@ -1973,7 +1993,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
                   el(
                     "div",
                     { className: "swarm-member-identity" },
-                    el("span", { className: `status-dot ${meta.cls}`, "aria-hidden": "true" }),
+                    el("span", { className: `status-dot ${meta.cls} hw-led-sq ${statusDotTone(meta.cls)}`, "aria-hidden": "true" }),
                     el("span", { className: "swarm-member-name", textContent: m.name || m.agentId }),
                     memberModel ? el("span", { className: "meta-chip model-pill", textContent: memberModel }) : null
                   ),
@@ -2004,7 +2024,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           ? el(
               "div",
               { className: "swarm-startup-row" },
-              el("span", { className: "status-dot waiting", "aria-hidden": "true" }),
+              el("span", { className: "status-dot waiting hw-led-sq warn", "aria-hidden": "true" }),
               el("span", {
                 className: "swarm-member-detail",
                 title: latestStartup?.summary || undefined,
@@ -2269,6 +2289,8 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     const convId = controller.state.conversationId;
     const runKey = snap.workflow?.runStartedAt || "default";
     const sorted = sortReviewsNewestFirst(reviews);
+    let seenPlanAnchor = false;
+    let seenCodeAnchor = false;
 
     return el(
       "div",
@@ -2279,6 +2301,14 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
         const findings = r.findings;
         const bodyText = r.cleanBody;
         const totalKb = r.totalBytes ? (r.totalBytes / 1024).toFixed(0) : "512+";
+        let sectionId;
+        if (r.mode === "plan" && !seenPlanAnchor) {
+          sectionId = "reviews-plan";
+          seenPlanAnchor = true;
+        } else if (r.mode === "code" && !seenCodeAnchor) {
+          sectionId = "reviews-code";
+          seenCodeAnchor = true;
+        }
         const metaPills = [
           meta.model ? { cls: "blue", text: meta.model } : null,
           meta.effort ? { cls: "", text: meta.effort } : null,
@@ -2291,7 +2321,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
 
         return el(
           "article",
-          { className: "doc-card" },
+          { className: "doc-card", "data-section-id": sectionId },
           el(
             "div",
             { className: "doc-head" },
@@ -2417,6 +2447,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
   }
 
   function renderDigestCard(snap) {
+    const wf = snap.workflow;
     const d = snap.digest;
     const active = d.activeAgents;
     const planS = d.planSummary;
@@ -2429,6 +2460,15 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
 
     const planDetail = formatVerdictDigest(planS);
     const planTitle = formatVerdictTrailTitle(planS, planDetail);
+    const planKpi = wf.planMax > 0 ? `${wf.planRound}/${wf.planMax}` : String(wf.planRound);
+    const planTag = planS.latestVerdict === "PASS" ? "通过" : planS.latestVerdict === "REVISE" ? "待修" : "";
+    const planTone = planS.latestVerdict === "PASS" ? "ok" : planS.latestVerdict === "REVISE" ? "warn" : "neutral";
+    const planDotCls =
+      planS.latestVerdict === "PASS" ? "completed" : planS.latestVerdict === "REVISE" ? "waiting" : "closed";
+    const planTab = planS.targetTab || "reviews";
+    const hasPlanReview = (snap.reviews || []).some((r) => r.mode === "plan");
+    const planSection = planTab === "reviews" && hasPlanReview ? "reviews-plan" : null;
+
     const swarmParts = [];
     if (swarmS.totalWorkers > 0) {
       if (swarmS.runningWorkers > 0) swarmParts.push(`${swarmS.runningWorkers} 运行`);
@@ -2436,6 +2476,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       if (swarmS.errorWorkers > 0) swarmParts.push(`${swarmS.errorWorkers} 异常`);
       if (swarmS.touchedFileCount > 0) swarmParts.push(`改 ${swarmS.touchedFileCount} 文件`);
     }
+    const swarmAllCompleted = swarmS.totalWorkers > 0 && swarmS.completedWorkers === swarmS.totalWorkers;
     const swarmDetail =
       swarmParts.length > 0
         ? swarmParts.join(" · ")
@@ -2443,12 +2484,50 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           ? snap.swarm?.isCurrentRun && snap.swarm?.isStarting
             ? "准备中"
             : "尚未启动"
-          : swarmS.completedWorkers > 0
+          : swarmAllCompleted
             ? "协作完成"
-            : "已关闭";
-    const swarmBadge = swarmS.totalWorkers > 0 ? `${swarmS.completedWorkers}/${swarmS.totalWorkers}` : "0/0";
+            : swarmS.completedWorkers > 0
+              ? "部分已关闭"
+              : "已关闭";
+    const swarmKpi = `${swarmS.completedWorkers}/${swarmS.totalWorkers}`;
+    const swarmTag =
+      swarmS.errorWorkers > 0
+        ? "异常"
+        : swarmS.runningWorkers > 0
+          ? "运行"
+          : swarmAllCompleted
+            ? "完成"
+            : "";
+    const swarmTone =
+      swarmS.errorWorkers > 0
+        ? "err"
+        : swarmS.runningWorkers > 0
+          ? "teal"
+          : swarmAllCompleted
+            ? "ok"
+            : "neutral";
+    const swarmDotCls =
+      swarmS.errorWorkers > 0
+        ? "error"
+        : swarmS.runningWorkers > 0
+          ? "running"
+          : swarmAllCompleted
+            ? "completed"
+            : "closed";
+    const swarmTab = swarmS.targetTab || "agents";
+    const hasSwarmSection = Boolean(snap.swarm && snap.swarm.isCurrentRun);
+    const swarmSection = swarmTab === "agents" && hasSwarmSection ? "swarm-section" : null;
+
     const codeDetail = formatVerdictDigest(codeS);
     const codeTitle = formatVerdictTrailTitle(codeS, codeDetail);
+    const codeKpi = wf.codeMax > 0 ? `${wf.codeRound}/${wf.codeMax}` : String(wf.codeRound);
+    const codeTag = codeS.latestVerdict === "PASS" ? "通过" : codeS.latestVerdict === "REVISE" ? "待修" : "";
+    const codeTone = codeS.latestVerdict === "PASS" ? "ok" : codeS.latestVerdict === "REVISE" ? "warn" : "neutral";
+    const codeDotCls =
+      codeS.latestVerdict === "PASS" ? "completed" : codeS.latestVerdict === "REVISE" ? "waiting" : "closed";
+    const codeTab = codeS.targetTab || "reviews";
+    const hasCodeReview = (snap.reviews || []).some((r) => r.mode === "code");
+    const codeSection = codeTab === "reviews" && hasCodeReview ? "reviews-code" : null;
 
     const docRef = activeDoc();
     return el(
@@ -2467,7 +2546,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
                   className: "digest-live-item",
                   onclick: () => controller.jumpToTab("agents")
                 },
-                el("span", { className: `status-dot ${dotCls}`, "aria-hidden": "true" }),
+                el("span", { className: `status-dot ${dotCls} hw-led-sq ${statusDotTone(dotCls)}`, "aria-hidden": "true" }),
                 el("span", { className: "digest-live-name", textContent: a.name }),
                 a.roleLabel ? el("span", { className: "badge teal", textContent: a.roleLabel }) : null,
                 a.liveAction
@@ -2486,7 +2565,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
             type: "button",
             className: "digest-tile omt-tile",
             title: planTitle,
-            onclick: () => controller.jumpToTab(planS.targetTab || "reviews")
+            onclick: () => controller.jumpToTab(planTab, planSection)
           },
           docRef
             ? buildPixelMosaicTail(docRef, "updater", {
@@ -2500,11 +2579,14 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           el(
             "div",
             { className: "digest-tile-head" },
-            el("span", { className: "digest-tile-title", textContent: "计划审核" }),
-            el("span", {
-              className: `badge ${planS.latestVerdict === "PASS" ? "ok" : planS.latestVerdict === "REVISE" ? "warn" : ""}`,
-              textContent: localizePhaseBadge(planS.badge || "0/2")
-            })
+            el("span", { className: `status-dot ${planDotCls} hw-led-sq ${statusDotTone(planDotCls)}`, "aria-hidden": "true" }),
+            el("span", { className: "digest-tile-title", textContent: "计划审核" })
+          ),
+          el(
+            "div",
+            { className: "digest-tile-kpi-row" },
+            el("span", { className: "digest-tile-kpi", textContent: planKpi }),
+            planTag ? el("span", { className: `digest-tile-tag badge ${planTone}`, textContent: planTag }) : null
           ),
           el("div", { className: "digest-tile-sub", title: planTitle, textContent: planDetail })
         ),
@@ -2513,7 +2595,8 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           {
             type: "button",
             className: "digest-tile omt-tile",
-            onclick: () => controller.jumpToTab(swarmS.targetTab || "agents")
+            title: swarmDetail,
+            onclick: () => controller.jumpToTab(swarmTab, swarmSection)
           },
           docRef
             ? buildPixelMosaicTail(docRef, "gemini", {
@@ -2527,11 +2610,14 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           el(
             "div",
             { className: "digest-tile-head" },
-            el("span", { className: "digest-tile-title", textContent: "并行编码" }),
-            el("span", {
-              className: `badge ${swarmS.errorWorkers > 0 ? "err" : swarmS.runningWorkers > 0 ? "teal" : swarmS.totalWorkers > 0 && swarmS.completedWorkers === swarmS.totalWorkers ? "ok" : ""}`,
-              textContent: swarmBadge
-            })
+            el("span", { className: `status-dot ${swarmDotCls} hw-led-sq ${statusDotTone(swarmDotCls)}`, "aria-hidden": "true" }),
+            el("span", { className: "digest-tile-title", textContent: "并行编码" })
+          ),
+          el(
+            "div",
+            { className: "digest-tile-kpi-row" },
+            el("span", { className: "digest-tile-kpi", textContent: swarmKpi }),
+            swarmTag ? el("span", { className: `digest-tile-tag badge ${swarmTone}`, textContent: swarmTag }) : null
           ),
           el("div", { className: "digest-tile-sub", title: swarmDetail, textContent: swarmDetail })
         ),
@@ -2541,7 +2627,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
             type: "button",
             className: "digest-tile omt-tile",
             title: codeTitle,
-            onclick: () => controller.jumpToTab(codeS.targetTab || "reviews")
+            onclick: () => controller.jumpToTab(codeTab, codeSection)
           },
           docRef
             ? buildPixelMosaicTail(docRef, "openai", {
@@ -2555,11 +2641,14 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           el(
             "div",
             { className: "digest-tile-head" },
-            el("span", { className: "digest-tile-title", textContent: "代码审核" }),
-            el("span", {
-              className: `badge ${codeS.latestVerdict === "PASS" ? "ok" : codeS.latestVerdict === "REVISE" ? "warn" : ""}`,
-              textContent: localizePhaseBadge(codeS.badge || "0/2")
-            })
+            el("span", { className: `status-dot ${codeDotCls} hw-led-sq ${statusDotTone(codeDotCls)}`, "aria-hidden": "true" }),
+            el("span", { className: "digest-tile-title", textContent: "代码审核" })
+          ),
+          el(
+            "div",
+            { className: "digest-tile-kpi-row" },
+            el("span", { className: "digest-tile-kpi", textContent: codeKpi }),
+            codeTag ? el("span", { className: `digest-tile-tag badge ${codeTone}`, textContent: codeTag }) : null
           ),
           el("div", { className: "digest-tile-sub", title: codeTitle, textContent: codeDetail })
         )
@@ -2579,7 +2668,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
         { className: "audit-cancel-controls", "data-cancel-run-id": runId },
         el("button", {
           type: "button",
-          className: "icon-btn audit-cancel-btn is-cancelling",
+          className: "icon-btn hw-key audit-cancel-btn is-cancelling",
           disabled: true,
           textContent: "中止中…"
         })
@@ -2593,7 +2682,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
         el("span", { className: "audit-cancel-prompt", textContent: "确认中止（不计轮次）？" }),
         el("button", {
           type: "button",
-          className: "icon-btn audit-cancel-confirm-btn",
+          className: "icon-btn hw-key danger audit-cancel-confirm-btn",
           "data-focus-key": `cancel-confirm:${runId}`,
           "aria-label": `确认中止审查${ctxLabel}`,
           textContent: "确认中止",
@@ -2604,7 +2693,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
         }),
         el("button", {
           type: "button",
-          className: "icon-btn audit-cancel-dismiss-btn",
+          className: "icon-btn hw-key audit-cancel-dismiss-btn",
           "data-focus-key": `cancel-dismiss:${runId}`,
           "aria-label": `取消中止操作${ctxLabel}`,
           textContent: "取消",
@@ -2622,7 +2711,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       { className: "audit-cancel-controls", "data-cancel-run-id": runId },
       el("button", {
         type: "button",
-        className: `icon-btn audit-cancel-btn${status === "cancelling" ? " is-retry" : ""}`,
+        className: `icon-btn hw-key audit-cancel-btn${status === "cancelling" ? " is-retry" : ""}`,
         "data-focus-key": `cancel-trigger:${runId}`,
         "aria-label": `${btnLabel}${ctxLabel}`,
         textContent: btnLabel,
@@ -2646,7 +2735,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       }),
       el("button", {
         type: "button",
-        className: "icon-btn upgrade-reload-btn",
+        className: "icon-btn hw-key upgrade-reload-btn",
         "data-focus-key": "upgrade-reload-btn",
         textContent: "立即刷新界面",
         onclick: () => controller.triggerUpgradeReload()
@@ -2679,6 +2768,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
   }
 
   function renderTopbarMetaAndArchiveBar({
+    doc: docRef,
     statusNode,
     archiveSelectNode,
     showReturnLive,
@@ -2693,16 +2783,19 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       el(
         "div",
         { className: "topbar-meta-right" },
-        el("button", {
-          type: "button",
-          className: `icon-btn refresh-icon-btn${refreshing ? " is-spinning" : ""}`,
-          "data-focus-key": "refresh-btn",
-          "aria-label": refreshing ? "正在刷新" : "刷新进度",
-          title: refreshing ? "正在刷新…" : "刷新进度",
-          disabled: refreshing,
-          textContent: "↻",
-          onclick: onRefresh
-        })
+        el(
+          "button",
+          {
+            type: "button",
+            className: `icon-btn hw-key sq refresh-icon-btn${refreshing ? " is-spinning" : ""}`,
+            "data-focus-key": "refresh-btn",
+            "aria-label": refreshing ? "正在刷新" : "刷新进度",
+            title: refreshing ? "正在刷新…" : "刷新进度",
+            disabled: refreshing,
+            onclick: onRefresh
+          },
+          docRef ? buildPxIcon(docRef, "refresh", { size: 12 }) : null
+        )
       )
     );
     const archiveBar = showReturnLive
@@ -2711,7 +2804,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           { className: "topbar-archive-bar" },
           el("button", {
             type: "button",
-            className: "icon-btn return-live-btn",
+            className: "icon-btn hw-key return-live-btn",
             "data-focus-key": "return-live-btn",
             textContent: "返回当前轮次",
             onclick: onReturnLive
@@ -2741,10 +2834,11 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     return el(
       "section",
       {
-        className: `live-audit-banner omt-tile${la.status === "cancelling" ? " is-cancelling" : ""}`,
+        className: `live-audit-banner omt-tile hw-reticle-host${la.status === "cancelling" ? " is-cancelling" : ""}`,
         "aria-label": "运行中 Codex 审查",
         "data-live-audit-run-id": la.runId || undefined
       },
+      d ? buildCornerReticles(d, { tone: "accent" }) : null,
       d
         ? buildPixelMosaicTail(d, auditTone, {
             seed: seedFromKey(la.runId || la.key || "live-audit"),
@@ -2761,7 +2855,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           "div",
           { className: "live-audit-identity" },
           el("span", {
-            className: `status-dot ${la.status === "cancelling" ? "waiting" : "running"}`,
+            className: `status-dot ${la.status === "cancelling" ? "waiting" : "running"} hw-led-sq ${la.status === "cancelling" ? "warn" : "ok"}`,
             "aria-hidden": "true"
           }),
           el("span", { className: "live-audit-title", textContent: heading }),
@@ -2804,7 +2898,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       st.toastCopyText && typeof navigator !== "undefined" && navigator.clipboard?.writeText
         ? el("button", {
             type: "button",
-            className: "icon-btn",
+            className: "icon-btn hw-key",
             textContent: "复制路径",
             onclick: async () => {
               const startConvGen = st.convGen;
@@ -2837,7 +2931,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
         : null,
       el("button", {
         type: "button",
-        className: "icon-btn",
+        className: "icon-btn hw-key",
         textContent: "关闭",
         onclick: () => controller.clearToast()
       })
@@ -2855,6 +2949,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       applyAppearanceAttributes(d, activeAppearance);
     }
     const stageText = resolveStageBannerText(st, snap);
+    const displayVersion = formatDisplayVersion(CLIENT_VERSION);
     const dotMatrixBanner = d
       ? el(
           "div",
@@ -2864,6 +2959,15 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
             rows: 5,
             ariaLabel: `工作流阶段 ${stageText}`,
             className: "omt-dotmatrix stage-dotmatrix"
+          }),
+          buildDotMatrixBanner(d, `V${displayVersion}`, {
+            cols: 0,
+            rows: 5,
+            cell: 3,
+            gap: 1,
+            tone: stageText === "DONE" ? "ok" : "accent",
+            ariaLabel: `版本 ${displayVersion}`,
+            className: "omt-dotmatrix omt-dotmatrix-version"
           })
         )
       : null;
@@ -2892,6 +2996,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
             textContent: st.selectedArchiveId ? "正在切换历史轮次…" : "当前会话"
           }),
           ...renderTopbarMetaAndArchiveBar({
+            doc: d,
             statusNode: isSelectedArchive
               ? el("span", { className: "badge archive-readonly-badge", textContent: "历史只读" })
               : null,
@@ -2937,15 +3042,20 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
       syncRoot(
         el(
           "div",
-          { className: "shell" },
+          { className: "shell hw-pane" },
           dotCanvasNode,
           topoNode,
-          upgradeNode,
-          topbar,
-          toastNode,
-          el("section", { className: "empty-state-card omt-group", "aria-live": "polite" }, cardContent)
+          el(
+            "div",
+            { className: "hw-pane-inner" },
+            upgradeNode,
+            topbar,
+            toastNode,
+            el("section", { className: "empty-state-card omt-group", "aria-live": "polite" }, cardContent)
+          )
         )
       );
+      meterManager?.commit(new Set());
       restoreViewPositions(rootEl, savedPos);
       return;
     }
@@ -2974,7 +3084,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
             "aria-live": "polite"
           },
           el("span", {
-            className: `status-dot ${wf.isRunning ? "running" : isDone ? "completed" : "waiting"}`,
+            className: `status-dot ${wf.isRunning ? "running" : isDone ? "completed" : "waiting"} hw-led-sq ${wf.isRunning || isDone ? "ok" : "warn"}`,
             "aria-hidden": "true"
           }),
           el("span", {
@@ -2996,6 +3106,7 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           textContent: currentTitle
         }),
         ...renderTopbarMetaAndArchiveBar({
+          doc: d,
           statusNode,
           archiveSelectNode,
           showReturnLive: isReadOnlyArchive,
@@ -3008,15 +3119,42 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
 
     const liveAuditNode = renderLiveAuditBanner(snap);
 
+    const latestPlanVerdict = snap.digest?.planSummary?.latestVerdict;
+    const latestCodeVerdict = snap.digest?.codeSummary?.latestVerdict;
+    const hasCurrentRunAgentError = (snap.agents || []).some(
+      (ag) => ag.group !== "archived" && ag.outcome === "error"
+    );
+    const hasWorkflowError = Boolean(
+      hasCurrentRunAgentError ||
+        snap.digest.swarmSummary.errorWorkers > 0
+    );
+    const hasLatestRevise = latestCodeVerdict
+      ? latestCodeVerdict === "REVISE"
+      : latestPlanVerdict === "REVISE";
+    const hasReviseWarning = hasLatestRevise || snap.liveAudit?.status === "cancelling";
+    const pipelineTone = isDone
+      ? "ok"
+      : hasWorkflowError
+        ? "danger"
+        : hasReviseWarning
+          ? "warn"
+          : "accent";
+    const stepNum = Math.max(0, Math.min(6, Number(wf.stepNumber || 0)));
+    const activeKeys = new Set();
+
     const pipelinePanel = el(
       "section",
-      { className: "panel pipeline-panel omt-group", "aria-label": "工作流进度" },
+      { className: "panel pipeline-panel omt-group hw-reticle-host", "aria-label": "工作流进度" },
+      d ? buildCornerReticles(d, { tone: pipelineTone }) : null,
       el(
         "div",
         { className: "pipeline-head" },
-        el("span", {
-          className: "pipeline-title omt-title-with-glyph"
-        }, d ? buildDotGlyph(d, "flow", isDone ? "ok" : "accent") : null, el("span", { textContent: "工作流" })),
+        el(
+          "span",
+          { className: "pipeline-title omt-title-with-glyph" },
+          d ? buildDotGlyph(d, "flow", isDone ? "ok" : pipelineTone) : null,
+          el("span", { textContent: "工作流" })
+        ),
         el(
           "div",
           { className: "badge-row" },
@@ -3048,16 +3186,20 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           )
         )
       ),
-      d
-        ? buildDotMatrixMeter(d, {
-            cols: 30,
-            rows: 1,
-            ratio: Math.max(0, Math.min(1, Number(wf.stepNumber || 0) / 6)),
-            tone: isDone ? "ok" : "accent",
-            activeCol: wf.isRunning ? Math.min(29, Math.max(0, Math.round((Number(wf.stepNumber || 1) / 6) * 30) - 1)) : -1,
-            className: "omt-dm-meter pipeline-dm-meter"
-          })
+      meterManager
+        ? meterManager.mount(
+            "workflow-progress",
+            {
+              ratio: stepNum / 6,
+              tone: pipelineTone,
+              size: "md",
+              detents: 6,
+              ariaLabel: `工作流总体进度 ${stepNum}/6`
+            },
+            activeKeys
+          )
         : null,
+      el("div", { className: "hw-px-rule", "aria-hidden": "true" }),
       el(
         "div",
         { className: "stage-banner" },
@@ -3071,9 +3213,30 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
 
     const digestCard = renderDigestCard(snap);
 
+    const tabOrder = ["agents", "plan", "reviews"];
+    const onTabKeyDown = (ev, currentTab) => {
+      const idx = tabOrder.indexOf(currentTab);
+      let nextIdx = -1;
+      if (ev.key === "ArrowRight") nextIdx = (idx + 1) % tabOrder.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + tabOrder.length) % tabOrder.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = tabOrder.length - 1;
+      else return;
+      ev.preventDefault();
+      const nextTab = tabOrder[nextIdx];
+      controller.setTab(nextTab);
+      const nextBtn = rootEl.querySelector?.(`[data-focus-key="tab:${nextTab}"]`);
+      nextBtn?.focus?.();
+    };
+
     const tabs = el(
       "div",
-      { className: "tabbar", role: "tablist" },
+      {
+        className: "tabbar",
+        role: "tablist",
+        focusgroup: "tablist nomemory",
+        "aria-label": "工作流视图切换"
+      },
       el(
         "button",
         {
@@ -3082,8 +3245,11 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           className: "tab-btn",
           title: "成员与模型动态",
           "data-focus-key": "tab:agents",
+          tabindex: st.activeTab === "agents" ? 0 : -1,
+          focusgroupstart: st.activeTab === "agents",
           "aria-selected": st.activeTab === "agents" ? "true" : "false",
-          onclick: () => controller.setTab("agents")
+          onclick: () => controller.setTab("agents"),
+          onkeydown: (ev) => onTabKeyDown(ev, "agents")
         },
         el("span", { className: "tab-label", textContent: "成员与模型动态" }),
         el("span", { className: "tab-count", textContent: String(currentAgentCount) })
@@ -3096,8 +3262,11 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           className: "tab-btn",
           title: "当前计划",
           "data-focus-key": "tab:plan",
+          tabindex: st.activeTab === "plan" ? 0 : -1,
+          focusgroupstart: st.activeTab === "plan",
           "aria-selected": st.activeTab === "plan" ? "true" : "false",
-          onclick: () => controller.setTab("plan")
+          onclick: () => controller.setTab("plan"),
+          onkeydown: (ev) => onTabKeyDown(ev, "plan")
         },
         el("span", { className: "tab-label", textContent: "当前计划" }),
         snap.plan?.exists ? el("span", { className: "tab-count", textContent: "1" }) : null
@@ -3110,8 +3279,11 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           className: "tab-btn",
           title: "审核记录",
           "data-focus-key": "tab:reviews",
+          tabindex: st.activeTab === "reviews" ? 0 : -1,
+          focusgroupstart: st.activeTab === "reviews",
           "aria-selected": st.activeTab === "reviews" ? "true" : "false",
-          onclick: () => controller.setTab("reviews")
+          onclick: () => controller.setTab("reviews"),
+          onkeydown: (ev) => onTabKeyDown(ev, "reviews")
         },
         el("span", { className: "tab-label", textContent: "审核记录" }),
         el("span", { className: "tab-count", textContent: String(reviewsCount) })
@@ -3128,19 +3300,25 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
     syncRoot(
       el(
         "div",
-        { className: "shell" },
+        { className: "shell hw-pane" },
         dotCanvasNode,
         topoNode,
-        upgradeNode,
-        topbar,
-        toastNode,
-        liveAuditNode,
-        pipelinePanel,
-        digestCard,
-        tabs,
-        tabBody
+        el(
+          "div",
+          { className: "hw-pane-inner" },
+          upgradeNode,
+          topbar,
+          toastNode,
+          liveAuditNode,
+          pipelinePanel,
+          digestCard,
+          el("div", { className: "hw-px-rule", "aria-hidden": "true" }),
+          tabs,
+          tabBody
+        )
       )
     );
+    meterManager?.commit(activeKeys);
 
     const scrollTargetId = st.pendingScrollTargetId;
     if (scrollTargetId) {
@@ -3151,12 +3329,17 @@ export function createPanelRenderer({ rootEl, controller, doc = null }) {
           : null;
       if (target && typeof target.scrollIntoView === "function") {
         target.scrollIntoView({ block: "start" });
+      } else {
+        restoreViewPositions(rootEl, savedPos);
       }
     } else {
       restoreViewPositions(rootEl, savedPos);
     }
   }
 
+  render.dispose = () => meterManager?.dispose?.();
+  render.setHidden = (hidden) => meterManager?.setHidden?.(hidden);
+  render.meterManager = meterManager;
   return render;
 }
 
@@ -3182,7 +3365,7 @@ function mountPanel() {
     isHidden: () => Boolean(document.hidden),
     onRender: () => renderFn()
   });
-  renderFn = createPanelRenderer({ rootEl, controller, doc: document });
+  renderFn = createPanelRenderer({ rootEl, controller, doc: document, win: window });
   const unbindGlint = bindTileGlintPointer(rootEl, window);
 
   const mediaQuery = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -3191,16 +3374,23 @@ function mountPanel() {
     mediaQuery.addEventListener("change", onMediaChange);
   }
 
+  const onVisibilityChange = () => {
+    renderFn.setHidden?.(Boolean(document.hidden));
+    controller.handleVisibilityChange();
+  };
+
   const cleanup = () => {
     observer?.disconnect();
     unbindGlint?.();
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     if (mediaQuery?.removeEventListener) {
       mediaQuery.removeEventListener("change", onMediaChange);
     }
+    renderFn.dispose?.();
     controller.dispose();
   };
 
-  document.addEventListener("visibilitychange", () => controller.handleVisibilityChange());
+  document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("pagehide", cleanup);
   window.addEventListener("beforeunload", cleanup);
 

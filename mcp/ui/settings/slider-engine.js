@@ -7,6 +7,8 @@
  * live here so both the browser UI and Node unit tests share one exact source.
  */
 
+import { hash2d } from "../visual-primitives.js";
+
 export const SLIDER_TRACK_HEIGHT_PX = 30;
 export const SLIDER_KNOB_INSET_PX = 10;
 export const SLIDER_DRAG_TAP_THRESHOLD_PX = 4;
@@ -111,13 +113,6 @@ export function clamp01(value) {
   if (value <= 0) return 0;
   if (value >= 1) return 1;
   return value;
-}
-
-function hash2d(x, y) {
-  let n = Math.imul(x + 374761393, 668265263) ^ Math.imul(y + 1274126177, 2246822519);
-  n = Math.imul(n ^ (n >>> 13), 3266489917);
-  n ^= n >>> 16;
-  return (n >>> 0) / 4294967296;
 }
 
 /** Resolve canonical 5-vendor slider palette key from vendor icon key. */

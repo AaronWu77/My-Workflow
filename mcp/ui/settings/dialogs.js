@@ -6,6 +6,7 @@ import {
   suggestModelEfforts,
   validateSelectableEfforts
 } from "../../../scripts/lib/model-capabilities.mjs";
+import { buildPxIcon } from "../visual-primitives.js";
 import { probeCapabilitySummary } from "./format.js";
 
 function suggestUniqueModelAlias(existingAliases, modelId) {
@@ -70,14 +71,14 @@ export function createDialogs({ el, doc, rootEl, controller, onAfterError = () =
     const cancelBtn = el("button", {
       type: "submit",
       value: "cancel",
-      className: "btn",
+      className: "btn hw-key",
       autofocus: true,
       textContent: "取消"
     });
     const confirmBtn = el("button", {
       type: "submit",
       value: "confirm",
-      className: "btn danger",
+      className: "btn danger hw-key",
       textContent: "确认删除"
     });
     const form = el(
@@ -406,7 +407,7 @@ export function createDialogs({ el, doc, rootEl, controller, onAfterError = () =
 
       const suggestBtn = el("button", {
         type: "button",
-        className: "btn btn-sm",
+        className: "btn btn-sm hw-key",
         textContent: "自动推荐",
         onclick: () => {
           const capArgs = getRowCapabilityArgs(idField.value);
@@ -428,12 +429,15 @@ export function createDialogs({ el, doc, rootEl, controller, onAfterError = () =
       });
 
       let row;
-      const removeBtn = el("button", {
-        type: "button",
-        className: "btn",
-        textContent: "×",
-        onclick: () => row.remove()
-      });
+      const removeBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "btn hw-key sq sm danger",
+          onclick: () => row.remove()
+        },
+        buildPxIcon(doc, "close", { size: 10 })
+      );
 
       const syncRowAriaLabels = () => {
         const name = aliasField.value.trim() || idField.value.trim() || "未命名";
@@ -526,15 +530,20 @@ export function createDialogs({ el, doc, rootEl, controller, onAfterError = () =
       }
     }
 
-    const closeBtn = el("button", {
-      type: "button",
-      className: "btn",
-      textContent: "关闭",
-      onclick: () => dialog.close("cancel")
-    });
+    const closeBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn hw-key sq",
+        "aria-label": "关闭",
+        title: "关闭",
+        onclick: () => dialog.close("cancel")
+      },
+      buildPxIcon(doc, "close", { size: 12 })
+    );
     const fetchBtn = el("button", {
       type: "button",
-      className: "btn",
+      className: "btn hw-key",
       textContent: "获取可用模型",
       onclick: () =>
         void runModalAction(async () => {
@@ -569,7 +578,7 @@ export function createDialogs({ el, doc, rootEl, controller, onAfterError = () =
           });
           const addSelectedBtn = el("button", {
             type: "button",
-            className: "btn primary",
+            className: "btn primary hw-key",
             textContent: "添加选中模型",
             onclick: () => {
               const currentRows = [...modelListEl.children];
@@ -606,22 +615,26 @@ export function createDialogs({ el, doc, rootEl, controller, onAfterError = () =
     });
     const resetModelsBtn = el("button", {
       type: "button",
-      className: "btn",
+      className: "btn hw-key",
       textContent: "恢复默认模型",
       onclick: () => {
         modelListEl.replaceChildren();
         (preset?.models || chatgptModels).forEach((m) => appendModelRow(m));
       }
     });
-    const addModelBtn = el("button", {
-      type: "button",
-      className: "btn",
-      textContent: "+ 添加模型",
-      onclick: () => appendModelRow({ alias: "", id: "", efforts: [], effort: null })
-    });
+    const addModelBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn hw-key",
+        onclick: () => appendModelRow({ alias: "", id: "", efforts: [], effort: null })
+      },
+      buildPxIcon(doc, "plus", { size: 10 }),
+      "添加模型"
+    );
     const testBtn = el("button", {
       type: "button",
-      className: "btn",
+      className: "btn hw-key",
       textContent: "测试连通性",
       onclick: () =>
         void runModalAction(async () => {
@@ -632,7 +645,7 @@ export function createDialogs({ el, doc, rootEl, controller, onAfterError = () =
     });
     const saveBtn = el("button", {
       type: "submit",
-      className: "btn primary",
+      className: "btn primary hw-key",
       textContent: "保存线路"
     });
     actionButtons.push(fetchBtn, resetModelsBtn, addModelBtn, testBtn, saveBtn);
@@ -720,6 +733,7 @@ export function createDialogs({ el, doc, rootEl, controller, onAfterError = () =
         el("div", { className: "field-group" }, el("label", { for: wireApiId, className: "field-label", textContent: "API 协议" }), wireSelect),
         el("div", { className: "field-group" }, el("label", { for: retryPolicyId, className: "field-label", textContent: "重试策略" }), retrySelect)
       ),
+      el("div", { className: "hw-px-rule", "aria-hidden": "true" }),
       el(
         "div",
         { className: "field-group" },
@@ -729,7 +743,7 @@ export function createDialogs({ el, doc, rootEl, controller, onAfterError = () =
         modelListEl
       ),
       outputEl,
-      el("div", { className: "dialog-foot" }, testBtn, closeBtn, saveBtn)
+      el("div", { className: "dialog-foot" }, testBtn, saveBtn)
     );
 
     dialog = el(

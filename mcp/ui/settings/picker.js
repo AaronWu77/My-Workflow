@@ -13,6 +13,7 @@
  *
  * Zero innerHTML: all DOM/SVG/canvas nodes are built strictly via `el(...)` and `createElementNS`.
  */
+import { buildPxIcon } from "../visual-primitives.js";
 import { renderVendorIcon } from "./icons.js";
 import {
   SLIDER_DRAG_TAP_THRESHOLD_PX,
@@ -115,6 +116,7 @@ export function renderModelPickerPopover({
   moreSection = null,
   sliderSpec = null,
   disabled = false,
+  refreshing = false,
   renderToken = 0,
   onToggle = () => {},
   onEscape = () => {},
@@ -161,7 +163,7 @@ export function renderModelPickerPopover({
     el(
       "span",
       { className: "picker-chevron", "aria-hidden": "true" },
-      renderVendorIcon(doc, "chevron", { size: 14 })
+      buildPxIcon(doc, "chevronDown", { size: 10 })
     )
   );
 
@@ -174,14 +176,14 @@ export function renderModelPickerPopover({
           "button",
           {
             type: "button",
-            className: "picker-refresh-btn",
+            className: `picker-refresh-btn hw-key sq sm${refreshing ? " is-spinning" : ""}`,
             "data-focus-key": `${triggerFocusKey}:refresh`,
-            "aria-label": "刷新模型列表",
-            title: "刷新模型列表",
-            disabled,
+            "aria-label": refreshing ? "正在刷新模型列表" : "刷新模型列表",
+            title: refreshing ? "正在刷新模型列表…" : "刷新模型列表",
+            disabled: Boolean(disabled || refreshing),
             onclick: () => onRefresh()
           },
-          renderVendorIcon(doc, "refresh", { size: 14 })
+          buildPxIcon(doc, "refresh", { size: 11 })
         )
       : null
   );
@@ -257,7 +259,7 @@ export function renderModelPickerPopover({
             }),
             el("button", {
               type: "button",
-              className: "btn primary",
+              className: "btn primary hw-key",
               "data-focus-key": moreSection.applyFocusKey || "swarm:custom-apply",
               disabled,
               textContent: "应用",
@@ -1224,7 +1226,7 @@ function renderOptionButton(el, doc, item, disabled, onSelectItem) {
       ? el(
           "span",
           { className: "picker-option-check", "aria-hidden": "true" },
-          renderVendorIcon(doc, "check", { size: 16 })
+          buildPxIcon(doc, "check", { size: 11 })
         )
       : null
   );
