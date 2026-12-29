@@ -4928,7 +4928,7 @@ test("http-chat-budget group 5: soft ExplorationDeadlineError, sync tool deadlin
   const slowRealpath = (...args) => {
     const start = Date.now();
     if (String(args[0]).endsWith("slow-target.txt")) {
-      while (Date.now() - start < 220) {
+      while (Date.now() - start < 650) {
         // busy wait synchronously past jobDeadlineMs
       }
     }
@@ -4944,7 +4944,7 @@ test("http-chat-budget group 5: soft ExplorationDeadlineError, sync tool deadlin
       "sk-test",
       ctx,
       {
-        jobTimeoutMs: 120,
+        jobTimeoutMs: 500,
         wrapUpReserveMs: 0,
         fetchImpl: async () => {
           syncReqs++;
@@ -4971,7 +4971,7 @@ test("http-chat-budget group 5: soft ExplorationDeadlineError, sync tool deadlin
     "sk-test",
     ctx,
     {
-      jobTimeoutMs: 180,
+      jobTimeoutMs: 500,
       requestTimeoutMs: 5000,
       maxToolCalls: 1,
       fetchImpl: async (_url, init) => {
@@ -5980,14 +5980,14 @@ test("http-chat-budget group 8: unconditional staged plan snapshot gate, non-con
     "sk-test",
     ctx,
     {
-      jobTimeoutMs: 120,
+      jobTimeoutMs: 500,
       wrapUpReserveMs: 0,
       fetchImpl: async () => ({
         ok: true,
         status: 200,
         text: async () => {
           const start = Date.now();
-          while (Date.now() - start < 220) {
+          while (Date.now() - start < 650) {
             // block synchronously past jobDeadlineMs before returning JSON text
           }
           return JSON.stringify(
@@ -6016,14 +6016,14 @@ test("http-chat-budget group 8: unconditional staged plan snapshot gate, non-con
     "sk-test",
     ctx,
     {
-      jobTimeoutMs: 120,
+      jobTimeoutMs: 500,
       wrapUpReserveMs: 0,
       fetchImpl: async () => ({
         ok: false,
         status: 502,
         text: async () => {
           const start = Date.now();
-          while (Date.now() - start < 220) {
+          while (Date.now() - start < 650) {
             // block synchronously past jobDeadlineMs on a non-2xx response
           }
           return JSON.stringify({ error: { message: "bad gateway" } });
